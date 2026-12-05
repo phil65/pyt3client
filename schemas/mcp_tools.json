@@ -1,13 +1,217 @@
 {
  "serverInfo": {
   "name": "T3 Code",
-  "version": "0.1.11-nightly.20261117.4851"
+  "version": "0.1.15-nightly.20261205.5786"
  },
  "tools": [
   {
+   "name": "ci_logs",
+   "title": "Read CI logs",
+   "description": "Read the tail of a PR's failing check logs, or one named check's.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "check": {
+      "type": "string"
+     },
+     "tailLines": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "description": "Default: 200."
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     },
+     "checks": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "url": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "log": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "truncated": {
+         "type": "boolean"
+        },
+        "detail": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "name",
+        "url",
+        "log",
+        "truncated",
+        "detail"
+       ],
+       "additionalProperties": true
+      }
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url",
+     "checks"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Read CI logs",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "ci_rerun",
+   "title": "Re-run CI",
+   "description": "Re-run a PR's failing checks, or one named check.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "check": {
+      "type": "string"
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     },
+     "checks": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "rerun": {
+         "type": "boolean"
+        },
+        "detail": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "name",
+        "rerun",
+        "detail"
+       ],
+       "additionalProperties": true
+      }
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url",
+     "checks"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Re-run CI",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  {
    "name": "comment_on_issue",
    "title": "Comment on issue",
-   "description": "Post a comment on an issue.",
+   "description": "Post a comment on an issue. On a Jira Service Management issue it is an internal note the customer never sees unless audience is public. Never resend a refused internal note as public.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -24,6 +228,14 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 65536
+     },
+     "audience": {
+      "type": "string",
+      "enum": [
+       "internal",
+       "public"
+      ],
+      "description": "Defaults to internal. public replies to the customer; set it only when the user asked to reply to them."
      }
     },
     "required": [
@@ -84,6 +296,9 @@
     "type": "object",
     "properties": {
      "projectId": {
+      "type": "string"
+     },
+     "scope": {
       "type": "string"
      },
      "title": {
@@ -267,7 +482,7 @@
   {
    "name": "link_pull_request",
    "title": "Link pull request to thread",
-   "description": "Link a PR to this thread. T3 shows its status and settles the thread on merge. For several PRs, use `link_pull_requests`.",
+   "description": "Link a PR to this thread. T3 shows its status. For several PRs, use `link_pull_requests`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -886,7 +1101,7 @@
                 }
                },
                "additionalProperties": true,
-               "description": "Replay and coalesce key templates. Window in seconds, default 120."
+               "description": "Key templates such as {{body.id}}. Window in seconds, default 120."
               },
               {
                "type": "null"
@@ -1567,6 +1782,19 @@
               "type": "null"
              }
             ]
+           },
+           "favorite": {
+            "anyOf": [
+             {
+              "type": "boolean",
+              "enum": [
+               true
+              ]
+             },
+             {
+              "type": "null"
+             }
+            ]
            }
           },
           "required": [
@@ -1704,6 +1932,1198 @@
    }
   },
   {
+   "name": "pull_request_create",
+   "title": "Create pull request",
+   "description": "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "head": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "base": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "boolean"
+     },
+     "private": {
+      "type": "boolean",
+      "description": "Visible to writers only; the branch never reaches origin. Fails on a host without private PRs."
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 25
+     }
+    },
+    "required": [
+     "title",
+     "body"
+    ]
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     },
+     "headBranch": {
+      "type": "string"
+     },
+     "created": {
+      "type": "boolean",
+      "description": "False when the branch already had an open PR."
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url",
+     "headBranch",
+     "created"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Create pull request",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "pull_request_list",
+   "title": "List pull requests",
+   "description": "List PRs in this thread's repository, recently updated first.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "all",
+       "open",
+       "closed",
+       "merged"
+      ],
+      "description": "Default: open."
+     },
+     "involvement": {
+      "type": "string",
+      "enum": [
+       "all",
+       "reviewing",
+       "authored"
+      ]
+     },
+     "query": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+     },
+     "cursor": {
+      "type": "string"
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "pullRequests": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "number": {
+         "type": "integer",
+         "minimum": -9007199254740991,
+         "maximum": 9007199254740991
+        },
+        "title": {
+         "type": "string"
+        },
+        "url": {
+         "type": "string"
+        },
+        "author": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "headBranch": {
+         "type": "string"
+        },
+        "baseBranch": {
+         "type": "string"
+        },
+        "state": {
+         "type": "string",
+         "enum": [
+          "open",
+          "closed",
+          "merged"
+         ]
+        },
+        "isDraft": {
+         "type": "boolean"
+        },
+        "reviewDecision": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "approved",
+            "changes-requested",
+            "review-required"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "checksState": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "passing",
+            "failing",
+            "pending"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "updatedAt": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "number",
+        "title",
+        "url",
+        "author",
+        "headBranch",
+        "baseBranch",
+        "state",
+        "isDraft",
+        "reviewDecision",
+        "checksState",
+        "updatedAt"
+       ],
+       "additionalProperties": true
+      }
+     },
+     "truncated": {
+      "type": "boolean"
+     },
+     "nextCursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "pullRequests",
+     "truncated",
+     "nextCursor"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "List pull requests",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "pull_request_merge",
+   "title": "Merge pull request",
+   "description": "Merge a PR. Refuses if the head moved from expectedHeadSha (headSha in pull_request_read).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "expectedHeadSha": {
+      "type": "string"
+     },
+     "method": {
+      "type": "string",
+      "enum": [
+       "merge",
+       "squash",
+       "rebase",
+       "fast-forward"
+      ]
+     },
+     "auto": {
+      "type": "boolean",
+      "description": "Merge when required checks pass, including later pushes."
+     },
+     "stack": {
+      "type": "boolean",
+      "description": "Merge this PR and every open stack layer below it at once."
+     }
+    },
+    "required": [
+     "expectedHeadSha"
+    ]
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "open",
+         "closed",
+         "merged"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "open while auto-merge or a merge queue waits for checks. null: done, but not read back."
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url",
+     "state"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Merge pull request",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "pull_request_read",
+   "title": "Read pull request",
+   "description": "Read a PR's state and check counts. `include` adds detail.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "include": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "body",
+        "checks",
+        "threads",
+        "comments",
+        "diff"
+       ]
+      },
+      "description": "threads: unresolved review threads."
+     },
+     "includeResolved": {
+      "type": "boolean"
+     },
+     "cursor": {
+      "type": "string"
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "open",
+       "closed",
+       "merged"
+      ]
+     },
+     "isDraft": {
+      "type": "boolean"
+     },
+     "visibility": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "public",
+         "private"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Only on a host with private PRs."
+     },
+     "author": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "headBranch": {
+      "type": "string"
+     },
+     "baseBranch": {
+      "type": "string"
+     },
+     "headSha": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "mergeability": {
+      "type": "string",
+      "enum": [
+       "mergeable",
+       "conflicting",
+       "unknown"
+      ]
+     },
+     "behindBy": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "autoMergeEnabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "checks": {
+      "type": "object",
+      "properties": {
+       "passed": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       },
+       "pending": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       },
+       "failed": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "incomplete": {
+        "anyOf": [
+         {
+          "type": "boolean",
+          "enum": [
+           true
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "The host could not list some checks; checkRuns says which."
+       }
+      },
+      "required": [
+       "passed",
+       "pending",
+       "failed"
+      ],
+      "additionalProperties": true
+     },
+     "unresolvedThreads": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "unresolvedThreadsTruncated": {
+      "anyOf": [
+       {
+        "type": "boolean",
+        "enum": [
+         true
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "unresolvedThreads is a lower bound."
+     },
+     "body": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "checkRuns": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "pending",
+            "action-required",
+            "success",
+            "failure",
+            "skipped",
+            "neutral",
+            "cancelled"
+           ]
+          },
+          "description": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "url": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "required": {
+           "anyOf": [
+            {
+             "type": "boolean"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "placeholder": {
+           "anyOf": [
+            {
+             "type": "boolean"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "name",
+          "status",
+          "description",
+          "url"
+         ],
+         "additionalProperties": true
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "conversation": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "reviewThreads": {
+          "anyOf": [
+           {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "path": {
+               "type": "string"
+              },
+              "line": {
+               "anyOf": [
+                {
+                 "type": "integer",
+                 "minimum": -9007199254740991,
+                 "maximum": 9007199254740991
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "isResolved": {
+               "type": "boolean"
+              },
+              "isOutdated": {
+               "type": "boolean"
+              },
+              "comments": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "author": {
+                  "anyOf": [
+                   {
+                    "type": "string"
+                   },
+                   {
+                    "type": "null"
+                   }
+                  ]
+                 },
+                 "body": {
+                  "type": "string"
+                 },
+                 "createdAt": {
+                  "type": "string"
+                 }
+                },
+                "required": [
+                 "author",
+                 "body",
+                 "createdAt"
+                ],
+                "additionalProperties": true
+               }
+              },
+              "moreComments": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "id",
+              "path",
+              "line",
+              "isResolved",
+              "isOutdated",
+              "comments",
+              "moreComments"
+             ],
+             "additionalProperties": true
+            }
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "comments": {
+          "anyOf": [
+           {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "author": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "body": {
+               "type": "string"
+              },
+              "createdAt": {
+               "type": "string"
+              },
+              "id": {
+               "type": "string"
+              },
+              "kind": {
+               "type": "string",
+               "enum": [
+                "issue-comment",
+                "review-comment",
+                "review"
+               ]
+              },
+              "path": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "reviewState": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "author",
+              "body",
+              "createdAt",
+              "id",
+              "kind",
+              "path",
+              "reviewState"
+             ],
+             "additionalProperties": true
+            }
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "truncated": {
+          "type": "boolean"
+         },
+         "nextCursor": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "required": [
+         "truncated",
+         "nextCursor"
+        ],
+        "additionalProperties": true
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "diff": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "patch": {
+          "type": "string"
+         },
+         "truncated": {
+          "type": "boolean"
+         },
+         "nextCursor": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "required": [
+         "patch",
+         "truncated",
+         "nextCursor"
+        ],
+        "additionalProperties": true
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url",
+     "title",
+     "state",
+     "isDraft",
+     "author",
+     "headBranch",
+     "baseBranch",
+     "headSha",
+     "mergeability",
+     "behindBy",
+     "autoMergeEnabled",
+     "checks",
+     "unresolvedThreads"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Read pull request",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "pull_request_respond",
+   "title": "Respond on pull request",
+   "description": "Reply to, resolve, or reopen a review thread. Without reviewThreadId, comment on the PR.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "reviewThreadId": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "resolved": {
+      "type": "boolean"
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     },
+     "replied": {
+      "type": "boolean"
+     },
+     "resolved": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url",
+     "replied",
+     "resolved"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Respond on pull request",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "pull_request_review",
+   "title": "Review pull request",
+   "description": "Submit a review: approve, request changes, or comment, with optional line comments. Approving needs expectedHeadSha (headSha in pull_request_read). Refuses if the head moved from it.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "verdict": {
+      "type": "string",
+      "enum": [
+       "comment",
+       "approve",
+       "request-changes"
+      ]
+     },
+     "expectedHeadSha": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "comments": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "line": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "startLine": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "side": {
+         "type": "string",
+         "enum": [
+          "new",
+          "old"
+         ],
+         "description": "Default new. old: line numbers in the base, for removed lines."
+        },
+        "body": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path",
+        "line",
+        "body"
+       ]
+      },
+      "maxItems": 50
+     }
+    },
+    "required": [
+     "verdict"
+    ]
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Review pull request",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "pull_request_update",
+   "title": "Update pull request",
+   "description": "Edit a PR's title, body, labels, or reviewers, close or reopen it, or set ready (false: back to draft).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Default: the branch's PR."
+     },
+     "repository": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "ready": {
+      "type": "boolean"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "open",
+       "closed"
+      ]
+     },
+     "addLabels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 25
+     },
+     "removeLabels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 25
+     },
+     "requestReviewers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 25,
+      "description": "Logins, or org/team for a team."
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "host": {
+      "type": "string"
+     },
+     "repository": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     },
+     "url": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "host",
+     "repository",
+     "number",
+     "url"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Update pull request",
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
    "name": "read_issue",
    "title": "Read issue",
    "description": "Read an issue: body, state, labels, assignees, recent comments and linked pull requests. Pass its url, or its key.",
@@ -1813,6 +3233,16 @@
        },
        "search": {
         "type": "boolean"
+       },
+       "internalComments": {
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
        }
       },
       "required": [
@@ -1926,6 +3356,16 @@
         },
         "createdAt": {
          "type": "string"
+        },
+        "internal": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
         }
        },
        "required": [
@@ -2078,7 +3518,38 @@
            "model": {},
            "options": {
             "anyOf": [
-             {},
+             {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "properties": {
+                "id": {
+                 "type": "string"
+                },
+                "value": {
+                 "anyOf": [
+                  {
+                   "type": "string"
+                  },
+                  {
+                   "type": "boolean"
+                  }
+                 ]
+                }
+               },
+               "required": [
+                "id",
+                "value"
+               ],
+               "additionalProperties": true
+              }
+             },
+             {
+              "type": "object"
+             },
+             {
+              "type": "null"
+             },
              {
               "type": "null"
              }
@@ -2137,7 +3608,8 @@
               "type": "object",
               "properties": {
                "path": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
                },
                "side": {
                 "type": "string",
@@ -2176,7 +3648,8 @@
               "type": "object",
               "properties": {
                "path": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
                },
                "note": {
                 "type": "string"
@@ -2194,7 +3667,8 @@
               "type": "object",
               "properties": {
                "path": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
                },
                "line": {
                 "type": "integer",
@@ -2540,7 +4014,7 @@
           "maximum": 3600
          }
         },
-        "description": "Replay and coalesce key templates. Window in seconds, default 120."
+        "description": "Key templates such as {{body.id}}. Window in seconds, default 120."
        },
        "filters": {
         "type": "array",
@@ -2856,7 +4330,7 @@
              }
             },
             "additionalProperties": true,
-            "description": "Replay and coalesce key templates. Window in seconds, default 120."
+            "description": "Key templates such as {{body.id}}. Window in seconds, default 120."
            },
            {
             "type": "null"
@@ -3376,7 +4850,7 @@
   },
   {
    "name": "t3_environment_read",
-   "description": "Read this server's identity and preferences. Providers and models: `orchestrator_capabilities`.",
+   "description": "Read this server's identity, preferences and current machine load. To pick the least loaded machine, read each linked environment and compare `machine`. Providers and models: `orchestrator_capabilities`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -3497,6 +4971,146 @@
        "sourceControlWritingStyle"
       ],
       "additionalProperties": true
+     },
+     "machine": {
+      "type": "object",
+      "properties": {
+       "pressure": {
+        "type": "object",
+        "properties": {
+         "memory": {
+          "type": "string",
+          "enum": [
+           "none",
+           "elevated",
+           "severe"
+          ]
+         },
+         "cpu": {
+          "type": "string",
+          "enum": [
+           "none",
+           "elevated",
+           "severe"
+          ]
+         },
+         "io": {
+          "type": "string",
+          "enum": [
+           "none",
+           "elevated",
+           "severe"
+          ]
+         },
+         "disk": {
+          "type": "string",
+          "enum": [
+           "none",
+           "elevated",
+           "severe"
+          ]
+         }
+        },
+        "required": [
+         "memory",
+         "cpu",
+         "io",
+         "disk"
+        ],
+        "additionalProperties": true,
+        "description": "Whether work here is stalling, by cause. `none` is fine even when busy; `elevated` slows agents; `severe` stalls or fails them."
+       },
+       "cpuCount": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         }
+        ]
+       },
+       "cpuUsedPercent": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "memoryAvailableGb": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         }
+        ]
+       },
+       "memoryTotalGb": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         }
+        ]
+       },
+       "diskFreeGb": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "pressure",
+       "cpuCount",
+       "cpuUsedPercent",
+       "memoryAvailableGb",
+       "memoryTotalGb",
+       "diskFreeGb"
+      ],
+      "additionalProperties": true
      }
     },
     "required": [
@@ -3505,6 +5119,411 @@
      "serverVersion",
      "platform",
      "preferences"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "t3_mcp_server_update",
+   "description": "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "projectId": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "server": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         },
+         "command": {
+          "type": "string"
+         },
+         "args": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "env": {
+          "type": "object",
+          "additionalProperties": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "secretRef": {
+               "type": "string"
+              },
+              "prefix": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "secretRef"
+             ]
+            },
+            {
+             "type": "object",
+             "properties": {
+              "stored": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "stored"
+             ]
+            }
+           ]
+          }
+         },
+         "url": {
+          "type": "string"
+         },
+         "headers": {
+          "type": "object",
+          "additionalProperties": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "secretRef": {
+               "type": "string"
+              },
+              "prefix": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "secretRef"
+             ]
+            },
+            {
+             "type": "object",
+             "properties": {
+              "stored": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "stored"
+             ]
+            }
+           ]
+          }
+         },
+         "oauth": {
+          "type": "object",
+          "properties": {
+           "clientId": {
+            "type": "string"
+           },
+           "clientSecret": {
+            "anyOf": [
+             {
+              "type": "string"
+             },
+             {
+              "type": "object",
+              "properties": {
+               "secretRef": {
+                "type": "string"
+               },
+               "prefix": {
+                "type": "string"
+               }
+              },
+              "required": [
+               "secretRef"
+              ]
+             },
+             {
+              "type": "object",
+              "properties": {
+               "stored": {
+                "type": "boolean"
+               }
+              },
+              "required": [
+               "stored"
+              ]
+             }
+            ]
+           }
+          },
+          "required": [
+           "clientId"
+          ]
+         }
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "name",
+     "server"
+    ]
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "servers": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "enabled": {
+         "type": "boolean"
+        },
+        "command": {
+         "type": "string"
+        },
+        "args": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "env": {
+         "type": "object",
+         "additionalProperties": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "object",
+            "properties": {
+             "stored": {
+              "type": "boolean"
+             }
+            },
+            "required": [
+             "stored"
+            ],
+            "additionalProperties": true
+           }
+          ]
+         }
+        },
+        "url": {
+         "type": "string"
+        },
+        "headers": {
+         "type": "object",
+         "additionalProperties": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "object",
+            "properties": {
+             "stored": {
+              "type": "boolean"
+             }
+            },
+            "required": [
+             "stored"
+            ],
+            "additionalProperties": true
+           }
+          ]
+         }
+        },
+        "oauth": {
+         "type": "object",
+         "properties": {
+          "clientId": {
+           "type": "string"
+          },
+          "clientSecret": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "stored": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "stored"
+             ],
+             "additionalProperties": true
+            }
+           ]
+          }
+         },
+         "required": [
+          "clientId"
+         ],
+         "additionalProperties": true
+        }
+       },
+       "additionalProperties": true
+      }
+     }
+    },
+    "required": [
+     "servers"
+    ],
+    "additionalProperties": true
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "t3_mcp_servers_read",
+   "description": "List the MCP servers this environment gives agents, or with `projectId` that project's own entries. A secret shows as `{ stored }`.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "environmentId": {
+      "type": "string"
+     },
+     "projectId": {
+      "type": "string"
+     }
+    }
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "servers": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "enabled": {
+         "type": "boolean"
+        },
+        "command": {
+         "type": "string"
+        },
+        "args": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "env": {
+         "type": "object",
+         "additionalProperties": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "object",
+            "properties": {
+             "stored": {
+              "type": "boolean"
+             }
+            },
+            "required": [
+             "stored"
+            ],
+            "additionalProperties": true
+           }
+          ]
+         }
+        },
+        "url": {
+         "type": "string"
+        },
+        "headers": {
+         "type": "object",
+         "additionalProperties": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "object",
+            "properties": {
+             "stored": {
+              "type": "boolean"
+             }
+            },
+            "required": [
+             "stored"
+            ],
+            "additionalProperties": true
+           }
+          ]
+         }
+        },
+        "oauth": {
+         "type": "object",
+         "properties": {
+          "clientId": {
+           "type": "string"
+          },
+          "clientSecret": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "stored": {
+               "type": "boolean"
+              }
+             },
+             "required": [
+              "stored"
+             ],
+             "additionalProperties": true
+            }
+           ]
+          }
+         },
+         "required": [
+          "clientId"
+         ],
+         "additionalProperties": true
+        }
+       },
+       "additionalProperties": true
+      }
+     }
+    },
+    "required": [
+     "servers"
     ],
     "additionalProperties": true
    },
@@ -3666,7 +5685,9 @@
        "provider": {},
        "instanceId": {},
        "model": {},
-       "options": {}
+       "options": {
+        "type": "object"
+       }
       },
       "required": [
        "model"
@@ -3724,6 +5745,25 @@
         "runOnWorktreeCreate"
        ]
       }
+     },
+     "trackedFolders": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path",
+        "name"
+       ]
+      },
+      "maxItems": 128
      }
     },
     "required": [
@@ -4008,7 +6048,38 @@
          "model": {},
          "options": {
           "anyOf": [
-           {},
+           {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "value": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "boolean"
+                }
+               ]
+              }
+             },
+             "required": [
+              "id",
+              "value"
+             ],
+             "additionalProperties": true
+            }
+           },
+           {
+            "type": "object"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -4140,6 +6211,43 @@
        ],
        "additionalProperties": true
       }
+     },
+     "trackedFolders": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "discovered": {
+           "anyOf": [
+            {
+             "type": "boolean"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "path",
+          "name"
+         ],
+         "additionalProperties": true
+        },
+        "maxItems": 128
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "pinnedAt": {
       "anyOf": [
@@ -4511,7 +6619,38 @@
          "model": {},
          "options": {
           "anyOf": [
-           {},
+           {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "value": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "boolean"
+                }
+               ]
+              }
+             },
+             "required": [
+              "id",
+              "value"
+             ],
+             "additionalProperties": true
+            }
+           },
+           {
+            "type": "object"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -4643,6 +6782,43 @@
        ],
        "additionalProperties": true
       }
+     },
+     "trackedFolders": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "discovered": {
+           "anyOf": [
+            {
+             "type": "boolean"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "path",
+          "name"
+         ],
+         "additionalProperties": true
+        },
+        "maxItems": 128
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "pinnedAt": {
       "anyOf": [
@@ -5008,7 +7184,38 @@
             "model": {},
             "options": {
              "anyOf": [
-              {},
+              {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "id": {
+                  "type": "string"
+                 },
+                 "value": {
+                  "anyOf": [
+                   {
+                    "type": "string"
+                   },
+                   {
+                    "type": "boolean"
+                   }
+                  ]
+                 }
+                },
+                "required": [
+                 "id",
+                 "value"
+                ],
+                "additionalProperties": true
+               }
+              },
+              {
+               "type": "object"
+              },
+              {
+               "type": "null"
+              },
               {
                "type": "null"
               }
@@ -5140,6 +7347,43 @@
           ],
           "additionalProperties": true
          }
+        },
+        "trackedFolders": {
+         "anyOf": [
+          {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "path": {
+              "type": "string"
+             },
+             "name": {
+              "type": "string"
+             },
+             "discovered": {
+              "anyOf": [
+               {
+                "type": "boolean"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             }
+            },
+            "required": [
+             "path",
+             "name"
+            ],
+            "additionalProperties": true
+           },
+           "maxItems": 128
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "pinnedAt": {
          "anyOf": [
@@ -5518,7 +7762,38 @@
          "model": {},
          "options": {
           "anyOf": [
-           {},
+           {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "value": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "boolean"
+                }
+               ]
+              }
+             },
+             "required": [
+              "id",
+              "value"
+             ],
+             "additionalProperties": true
+            }
+           },
+           {
+            "type": "object"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -5651,6 +7926,43 @@
        "additionalProperties": true
       }
      },
+     "trackedFolders": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "discovered": {
+           "anyOf": [
+            {
+             "type": "boolean"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "path",
+          "name"
+         ],
+         "additionalProperties": true
+        },
+        "maxItems": 128
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "pinnedAt": {
       "anyOf": [
        {
@@ -5737,7 +8049,9 @@
        "provider": {},
        "instanceId": {},
        "model": {},
-       "options": {}
+       "options": {
+        "type": "object"
+       }
       },
       "required": [
        "model"
@@ -5856,6 +8170,26 @@
         "runOnWorktreeCreate"
        ]
       }
+     },
+     "trackedFolders": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path",
+        "name"
+       ]
+      },
+      "maxItems": 128,
+      "description": "Extra folders by absolute path. Replaces the whole list."
      },
      "pinned": {
       "type": "boolean"
@@ -6147,7 +8481,38 @@
          "model": {},
          "options": {
           "anyOf": [
-           {},
+           {
+            "type": "array",
+            "items": {
+             "type": "object",
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "value": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "boolean"
+                }
+               ]
+              }
+             },
+             "required": [
+              "id",
+              "value"
+             ],
+             "additionalProperties": true
+            }
+           },
+           {
+            "type": "object"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -6279,6 +8644,43 @@
        ],
        "additionalProperties": true
       }
+     },
+     "trackedFolders": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "discovered": {
+           "anyOf": [
+            {
+             "type": "boolean"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "path",
+          "name"
+         ],
+         "additionalProperties": true
+        },
+        "maxItems": 128
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "pinnedAt": {
       "anyOf": [
@@ -6696,7 +9098,9 @@
        "provider": {},
        "instanceId": {},
        "model": {},
-       "options": {}
+       "options": {
+        "type": "object"
+       }
       },
       "required": [
        "model"
@@ -6788,7 +9192,7 @@
   },
   {
    "name": "t3_thread_launch",
-   "description": "Create one new top-level thread, bound to its workspace before the agent starts. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After an error or lost reply, retry with the same `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+   "description": "Create a top-level thread in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -6805,13 +9209,18 @@
      "title": {
       "type": "string"
      },
+     "generateTitle": {
+      "type": "boolean"
+     },
      "modelSelection": {
       "type": "object",
       "properties": {
        "provider": {},
        "instanceId": {},
        "model": {},
-       "options": {}
+       "options": {
+        "type": "object"
+       }
       },
       "required": [
        "model"
@@ -6855,6 +9264,22 @@
        },
        "startFromOrigin": {
         "type": "boolean"
+       },
+       "repositories": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "path": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ]
+        },
+        "maxItems": 128,
+        "description": "Tracked Git folders to give a worktree. Default: all, or none above 8."
        }
       },
       "required": [
@@ -6927,6 +9352,10 @@
       },
       "maxItems": 8
      },
+     "outputSchema": {
+      "type": "object",
+      "description": "As in `t3_thread_send`. Needs `message`."
+     },
      "clientRequestId": {
       "type": "string"
      },
@@ -6947,6 +9376,29 @@
        "environmentId",
        "threadId",
        "title"
+      ]
+     },
+     "workflowRun": {
+      "type": "object",
+      "properties": {
+       "environmentId": {
+        "type": "string"
+       },
+       "runId": {
+        "type": "string"
+       },
+       "workflow": {
+        "type": "string"
+       },
+       "step": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "environmentId",
+       "runId",
+       "workflow",
+       "step"
       ]
      }
     },
@@ -6995,7 +9447,38 @@
        "model": {},
        "options": {
         "anyOf": [
-         {},
+         {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "id": {
+             "type": "string"
+            },
+            "value": {
+             "anyOf": [
+              {
+               "type": "string"
+              },
+              {
+               "type": "boolean"
+              }
+             ]
+            }
+           },
+           "required": [
+            "id",
+            "value"
+           ],
+           "additionalProperties": true
+          }
+         },
+         {
+          "type": "object"
+         },
+         {
+          "type": "null"
+         },
          {
           "type": "null"
          }
@@ -8529,6 +11012,16 @@
         "type": "null"
        }
       ]
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -8696,6 +11189,10 @@
      "freshContext": {
       "type": "boolean",
       "description": "Start a new provider session without the thread's earlier context, like /clear. Never steers."
+     },
+     "outputSchema": {
+      "type": "object",
+      "description": "JSON Schema for a result the turn must return as data, read back as `output` from `t3_thread_wait`. Never steers."
      },
      "clientRequestId": {
       "type": "string"
@@ -9100,7 +11597,7 @@
   {
    "name": "t3_thread_wait",
    "title": "Wait for a T3 thread",
-   "description": "Wait for a thread's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
+   "description": "Wait for a thread's run. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -9114,11 +11611,16 @@
       "type": "string"
      },
      "timeoutMs": {
-      "type": "number"
+      "type": "number",
+      "description": "Default 30000, max 45000."
      },
      "untilDelegatedWorkSettled": {
       "type": "boolean",
       "description": "Also wait for its delegated and background tasks and their completions to settle. `resultRun` then names the run with its final answer."
+     },
+     "untilOutput": {
+      "type": "boolean",
+      "description": "Also wait for the `output` the run was asked for, which a later turn may submit."
      }
     },
     "required": [
@@ -9204,6 +11706,14 @@
         "type": "null"
        }
       ]
+     },
+     "output": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -9219,6 +11729,969 @@
     "readOnlyHint": true,
     "destructiveHint": false,
     "idempotentHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "t3_workflow",
+   "title": "Workflow runs",
+   "description": "Durable workflow runs on this server. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, by `status`, `tag` and `subject` (the web address or thread id a run is about). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "list",
+       "read",
+       "questions",
+       "store",
+       "hooks",
+       "start",
+       "signal",
+       "resume",
+       "cancel",
+       "withdraw",
+       "store_set",
+       "store_delete"
+      ]
+     },
+     "workflow": {
+      "type": "string"
+     },
+     "input": {},
+     "idempotencyKey": {
+      "type": "string"
+     },
+     "runId": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "running",
+       "waiting",
+       "paused",
+       "completed",
+       "stopped",
+       "skipped",
+       "cancelled"
+      ]
+     },
+     "tag": {
+      "type": "string"
+     },
+     "subject": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "wait": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string"
+     },
+     "channel": {
+      "type": "string"
+     },
+     "value": {},
+     "signalId": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "action"
+    ]
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "run": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "runId": {
+          "type": "string"
+         },
+         "workflow": {
+          "type": "string"
+         },
+         "version": {
+          "anyOf": [
+           {
+            "type": "number"
+           },
+           {
+            "type": "string",
+            "enum": [
+             "Infinity",
+             "-Infinity",
+             "NaN"
+            ]
+           }
+          ]
+         },
+         "title": {
+          "type": "string"
+         },
+         "status": {
+          "type": "string",
+          "enum": [
+           "running",
+           "waiting",
+           "paused",
+           "completed",
+           "stopped",
+           "skipped",
+           "cancelled"
+          ]
+         },
+         "detail": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "result": {
+          "anyOf": [
+           {},
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "pauses": {
+          "anyOf": [
+           {
+            "type": "number"
+           },
+           {
+            "type": "string",
+            "enum": [
+             "Infinity",
+             "-Infinity",
+             "NaN"
+            ]
+           }
+          ]
+         },
+         "retired": {
+          "type": "boolean"
+         },
+         "resumesAt": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "parentRunId": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "parentStep": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "tags": {
+          "anyOf": [
+           {
+            "type": "array",
+            "items": {
+             "type": "string"
+            }
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "subject": {
+          "anyOf": [
+           {
+            "type": "object",
+            "properties": {
+             "kind": {
+              "type": "string"
+             },
+             "key": {
+              "type": "string"
+             },
+             "address": {},
+             "title": {
+              "type": "string"
+             },
+             "url": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             }
+            },
+            "required": [
+             "kind",
+             "key",
+             "address",
+             "title",
+             "url"
+            ],
+            "additionalProperties": true
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "progress": {
+          "anyOf": [
+           {
+            "type": "object",
+            "properties": {
+             "done": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "string",
+                "enum": [
+                 "Infinity",
+                 "-Infinity",
+                 "NaN"
+                ]
+               }
+              ]
+             },
+             "failed": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "string",
+                "enum": [
+                 "Infinity",
+                 "-Infinity",
+                 "NaN"
+                ]
+               }
+              ]
+             },
+             "step": {
+              "anyOf": [
+               {
+                "type": "object",
+                "properties": {
+                 "name": {
+                  "type": "string"
+                 },
+                 "kind": {
+                  "type": "string"
+                 },
+                 "status": {
+                  "type": "string"
+                 },
+                 "startedAt": {
+                  "type": "string"
+                 }
+                },
+                "required": [
+                 "name",
+                 "kind",
+                 "status",
+                 "startedAt"
+                ],
+                "additionalProperties": true
+               },
+               {
+                "type": "null"
+               }
+              ]
+             }
+            },
+            "required": [
+             "done",
+             "failed",
+             "step"
+            ],
+            "additionalProperties": true
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "startedAt": {
+          "type": "string"
+         },
+         "updatedAt": {
+          "type": "string"
+         },
+         "endedAt": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         }
+        },
+        "required": [
+         "runId",
+         "workflow",
+         "version",
+         "title",
+         "status",
+         "detail",
+         "result",
+         "pauses",
+         "retired",
+         "resumesAt",
+         "parentRunId",
+         "parentStep",
+         "startedAt",
+         "updatedAt",
+         "endedAt"
+        ],
+        "additionalProperties": true
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "steps": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "kind": {
+           "type": "string",
+           "enum": [
+            "step",
+            "wait",
+            "agent",
+            "ask",
+            "sleep",
+            "queue"
+           ]
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "running",
+            "completed",
+            "failed"
+           ]
+          },
+          "attempts": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "string",
+             "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+             ]
+            }
+           ]
+          },
+          "detail": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "threadId": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "environmentId": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "result": {
+           "anyOf": [
+            {},
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "said": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "ahead": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "string",
+             "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "startedAt": {
+           "type": "string"
+          },
+          "endedAt": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "name",
+          "kind",
+          "status",
+          "attempts",
+          "detail",
+          "threadId",
+          "environmentId",
+          "result",
+          "said",
+          "startedAt",
+          "endedAt"
+         ],
+         "additionalProperties": true
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "runs": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "runId": {
+           "type": "string"
+          },
+          "workflow": {
+           "type": "string"
+          },
+          "version": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "string",
+             "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+             ]
+            }
+           ]
+          },
+          "title": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string",
+           "enum": [
+            "running",
+            "waiting",
+            "paused",
+            "completed",
+            "stopped",
+            "skipped",
+            "cancelled"
+           ]
+          },
+          "detail": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "result": {
+           "anyOf": [
+            {},
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "pauses": {
+           "anyOf": [
+            {
+             "type": "number"
+            },
+            {
+             "type": "string",
+             "enum": [
+              "Infinity",
+              "-Infinity",
+              "NaN"
+             ]
+            }
+           ]
+          },
+          "retired": {
+           "type": "boolean"
+          },
+          "resumesAt": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "parentRunId": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "parentStep": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "tags": {
+           "anyOf": [
+            {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "subject": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "kind": {
+               "type": "string"
+              },
+              "key": {
+               "type": "string"
+              },
+              "address": {},
+              "title": {
+               "type": "string"
+              },
+              "url": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "kind",
+              "key",
+              "address",
+              "title",
+              "url"
+             ],
+             "additionalProperties": true
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "progress": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "done": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "string",
+                 "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                 ]
+                }
+               ]
+              },
+              "failed": {
+               "anyOf": [
+                {
+                 "type": "number"
+                },
+                {
+                 "type": "string",
+                 "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                 ]
+                }
+               ]
+              },
+              "step": {
+               "anyOf": [
+                {
+                 "type": "object",
+                 "properties": {
+                  "name": {
+                   "type": "string"
+                  },
+                  "kind": {
+                   "type": "string"
+                  },
+                  "status": {
+                   "type": "string"
+                  },
+                  "startedAt": {
+                   "type": "string"
+                  }
+                 },
+                 "required": [
+                  "name",
+                  "kind",
+                  "status",
+                  "startedAt"
+                 ],
+                 "additionalProperties": true
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "done",
+              "failed",
+              "step"
+             ],
+             "additionalProperties": true
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "startedAt": {
+           "type": "string"
+          },
+          "updatedAt": {
+           "type": "string"
+          },
+          "endedAt": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "runId",
+          "workflow",
+          "version",
+          "title",
+          "status",
+          "detail",
+          "result",
+          "pauses",
+          "retired",
+          "resumesAt",
+          "parentRunId",
+          "parentStep",
+          "startedAt",
+          "updatedAt",
+          "endedAt"
+         ],
+         "additionalProperties": true
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "questions": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "runId": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "request": {},
+          "kind": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "askedAt": {
+           "type": "string"
+          },
+          "thread": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "threadId": {
+               "type": "string"
+              },
+              "environmentId": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              }
+             },
+             "required": [
+              "threadId",
+              "environmentId"
+             ],
+             "additionalProperties": true
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "runId",
+          "name",
+          "request",
+          "askedAt",
+          "thread"
+         ],
+         "additionalProperties": true
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "hooks": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "workflow": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "path": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "workflow",
+          "name",
+          "path"
+         ],
+         "additionalProperties": true
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "entries": {
+      "anyOf": [
+       {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "value": {}
+         },
+         "required": [
+          "key",
+          "value"
+         ],
+         "additionalProperties": true
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "delivery": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "delivered",
+         "buffered"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "alreadyDelivered": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "withdrawal": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "withdrawn",
+         "not_open"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "additionalProperties": true
+   },
+   "annotations": {
+    "title": "Workflow runs",
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": false,
     "openWorldHint": true
    }
   },
@@ -9688,6 +13161,46 @@
      },
      "wasWatching": {
       "type": "boolean"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "merged",
+         "closed"
+        ],
+        "description": "The PR already ended, so nothing was watched."
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "checksState": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "passing",
+         "failing",
+         "pending"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -9711,7 +13224,7 @@
   {
    "name": "watch_pull_request",
    "title": "Watch pull request",
-   "description": "Watch an open PR for this thread, linking it first if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, or conflicts. Handle old comments first. Only later ones wake you. After this call, end your turn. The watch stays on after each wake, so do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+   "description": "Watch an open PR for this thread, linking it if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -9734,6 +13247,14 @@
      },
      "host": {
       "type": "string"
+     },
+     "until": {
+      "type": "string",
+      "enum": [
+       "checks",
+       "merged"
+      ],
+      "description": "How long this thread stays working. Omit to keep the current value; a new watch starts at \"checks\". \"checks\": until checks finish, for a PR you hand to the user. \"merged\": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval."
      }
     }
    },
@@ -9759,6 +13280,46 @@
      },
      "wasWatching": {
       "type": "boolean"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "merged",
+         "closed"
+        ],
+        "description": "The PR already ended, so nothing was watched."
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "checksState": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "passing",
+         "failing",
+         "pending"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
