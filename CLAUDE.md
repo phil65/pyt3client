@@ -15,7 +15,7 @@ code is TypeScript built on Effect.
 
 | Path | What |
 |---|---|
-| `src/pyt3client/auth.py` | `pair()`: headless OAuth sign-in with a pairing code. `fetch_descriptor()`. |
+| `src/pyt3client/auth.py` | `pair()`: headless OAuth sign-in with a pairing code. `revoke()`: RFC 7009 token revocation. `fetch_descriptor()`. |
 | `src/pyt3client/mcp.py` | Minimal MCP Streamable HTTP JSON-RPC client (`McpHttpSession`). |
 | `src/pyt3client/client.py` | `T3Client`: typed `call(spec, params)`, `call_raw`, `wait_for_thread`, `list_tools`. |
 | `src/pyt3client/tool.py` | `ToolSpec[In, Out]` and `JsonOutput`. |
@@ -113,7 +113,7 @@ Schemas: `packages/contracts/src/auth.ts`.
 - Access levels (`AuthMcpClientAccess`) map to scopes through `mcpClientScopes`. A
   plain pairing code must carry those scopes. App approval codes (`AUTO-…`,
   `FULL-…`, …) fix their own level (`parseMcpApprovalCode`).
-- Tokens last 30 days and don't renew. Revoke them in Settings → Sharing & access.
+- Tokens last 30 days and don't renew. Revoke them with `revoke()` (`POST /oauth/mcp/revoke`, RFC 7009) or in Settings → Sharing & access.
 - The server derives the issuer and resource from Host and `X-Forwarded-Proto`, so a
   proxy that rewrites them breaks sign-in.
 - Don't register with `software_id: t3code-peer-link`. That marks a *linked
@@ -137,7 +137,7 @@ a 404 means re-initialize. A request with an `Origin` header gets 403
   `{"_tag":"OrchestratorMcpFailure","code","message"}` → `T3ToolError`. Codes come
   from `OrchestratorMcpFailure` in `packages/contracts/src/orchestratorMcp.ts`.
 - A JSON-RPC `error` (unknown tool, bad arguments) → `T3McpError`.
-- `t3_thread_wait` is split into ≤50 s calls. The server sends nothing during a
+- `t3_thread_wait` is split into ≤45 s calls (matching upstream `MAX_WAIT_TIMEOUT_MS`). The server sends nothing during a
   wait, and T3 Connect drops idle requests after about 100 s (see "Peer links" in
   `docs/internals/remote.md`).
 

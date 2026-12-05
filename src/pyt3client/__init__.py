@@ -17,7 +17,7 @@ async with T3Client.from_credentials(credentials) as t3:
 
 from importlib.metadata import version
 
-from pyt3client.auth import fetch_descriptor, pair
+from pyt3client.auth import fetch_descriptor, pair, revoke
 from pyt3client.client import T3Client
 from pyt3client.errors import (
     T3AuthError,
@@ -60,4 +60,5 @@ __all__ = [
     "__version__",
     "fetch_descriptor",
     "pair",
+    "revoke",
 ]

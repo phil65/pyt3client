@@ -110,6 +110,8 @@ async def test_native_transport_errors_are_wrapped() -> None:
 )
 def test_concurrent_credential_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Writers don't share a temp file: no failed rename, no corrupt store."""
+    from pydantic import SecretStr
+
     from pyt3client import credentials
     from pyt3client.models.auth import T3Credentials
 
@@ -119,7 +121,7 @@ def test_concurrent_credential_writes(tmp_path: Path, monkeypatch: pytest.Monkey
         creds = T3Credentials(
             base_url=f"http://host{i}.test",
             environment_id=f"env-{i}",
-            access_token="x" * (1 + i * 997 % 5000),
+            access_token=SecretStr("x" * (1 + i * 997 % 5000)),
             expires_at=datetime.now(UTC),
             scopes=("orchestration:read",),
             access="read-only",
@@ -140,6 +142,8 @@ def test_concurrent_credential_writes(tmp_path: Path, monkeypatch: pytest.Monkey
 )
 def test_concurrent_sign_ins_are_all_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Concurrent `update`s (MCP and native) don't overwrite each other's sign-ins."""
+    from pydantic import SecretStr
+
     from pyt3client import credentials
     from pyt3client.models.auth import T3Credentials, T3NativeCredentials
 
@@ -157,7 +161,7 @@ def test_concurrent_sign_ins_are_all_kept(tmp_path: Path, monkeypatch: pytest.Mo
         if i % 2:
             native = T3NativeCredentials(
                 base_url=f"http://host{i}.test",
-                access_token="n",
+                access_token=SecretStr("n"),
                 expires_at=datetime.now(UTC),
                 scopes=(),
             )
@@ -166,7 +170,7 @@ def test_concurrent_sign_ins_are_all_kept(tmp_path: Path, monkeypatch: pytest.Mo
             creds = T3Credentials(
                 base_url=f"http://host{i}.test",
                 environment_id=f"env-{i}",
-                access_token="x",
+                access_token=SecretStr("x"),
                 expires_at=datetime.now(UTC),
                 scopes=("orchestration:read",),
                 access="read-only",

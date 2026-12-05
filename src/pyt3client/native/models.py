@@ -52,8 +52,9 @@ class TurnItem(_Open):
 
     `type` is e.g. `user_message`, `assistant_message`, `reasoning`, `command_execution`,
     `file_change`, `dynamic_tool`, `approval_request`, `user_input_request`,
-    `checkpoint`. `status` is one of `idle`, `pending`, `running`, `waiting`,
-    `completed`, `interrupted`, `failed`, `cancelled`, `rolled_back`.
+    `handoff_request`, `feedback_request`, `checkpoint`. `status` is one of `idle`,
+    `pending`, `running`, `waiting`, `completed`, `interrupted`, `failed`,
+    `cancelled`, `rolled_back`.
     """
 
     id: str

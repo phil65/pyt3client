@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode
 import httpx2
 import pytest
 
-from pyt3client import T3AuthError, pair
+from pyt3client import T3AuthError, pair, revoke
 from pyt3client.auth import REDIRECT_URI, parse_approval_code
 
 
@@ -24,6 +24,8 @@ class FakeOAuthServer:
 
     valid_codes: set[str] = field(default_factory=lambda: {"PLAINCODE", "AUTO-23456789ABCD"})
     decisions: list[dict[str, Any]] = field(default_factory=list)
+    revoked_tokens: list[str] = field(default_factory=list)
+    supports_revocation: bool = True
     _challenge: str | None = None
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:  # noqa: PLR0911
@@ -40,16 +42,16 @@ class FakeOAuthServer:
                     },
                 )
             case "GET", "/.well-known/oauth-authorization-server":
-                return httpx2.Response(
-                    200,
-                    json={
-                        "issuer": BASE,
-                        "authorization_endpoint": f"{BASE}/oauth/mcp/authorize",
-                        "token_endpoint": f"{BASE}/oauth/mcp/token",
-                        "registration_endpoint": f"{BASE}/oauth/mcp/register",
-                        "scopes_supported": ["orchestration:read", "orchestration:operate"],
-                    },
-                )
+                metadata: dict[str, Any] = {
+                    "issuer": BASE,
+                    "authorization_endpoint": f"{BASE}/oauth/mcp/authorize",
+                    "token_endpoint": f"{BASE}/oauth/mcp/token",
+                    "registration_endpoint": f"{BASE}/oauth/mcp/register",
+                    "scopes_supported": ["orchestration:read", "orchestration:operate"],
+                }
+                if self.supports_revocation:
+                    metadata["revocation_endpoint"] = f"{BASE}/oauth/mcp/revoke"
+                return httpx2.Response(200, json=metadata)
             case "POST", "/oauth/mcp/register":
                 body = json.loads(request.content)
                 assert body["redirect_uris"] == [REDIRECT_URI]
@@ -94,6 +96,13 @@ class FakeOAuthServer:
                         "scope": "orchestration:read orchestration:operate",
                     },
                 )
+            case "POST", "/oauth/mcp/revoke":
+                form = {
+                    key: values[0] for key, values in parse_qs(request.content.decode()).items()
+                }
+                if token := form.get("token"):
+                    self.revoked_tokens.append(token)
+                return httpx2.Response(200)
             case method, path:
                 return httpx2.Response(404, text=f"{method} {path}")
 
@@ -153,3 +162,26 @@ async def test_rejected_code_raises(client: httpx2.AsyncClient) -> None:
 )
 def test_parse_approval_code(code: str, expected: tuple[str, str] | None) -> None:
     assert parse_approval_code(code) == expected
+
+
+async def test_revoke_sends_token_to_revocation_endpoint(
+    oauth: FakeOAuthServer, client: httpx2.AsyncClient
+) -> None:
+    assert await revoke(BASE, "mcp-token", environment_id=ENVIRONMENT_ID, http_client=client)
+    assert oauth.revoked_tokens == ["mcp-token"]
+
+
+async def test_revoke_returns_false_when_server_has_no_endpoint(
+    oauth: FakeOAuthServer, client: httpx2.AsyncClient
+) -> None:
+    oauth.supports_revocation = False
+    assert not await revoke(BASE, "mcp-token", http_client=client)
+    assert oauth.revoked_tokens == []
+
+
+async def test_revoke_refuses_mismatched_environment_id(
+    oauth: FakeOAuthServer, client: httpx2.AsyncClient
+) -> None:
+    with pytest.raises(T3AuthError, match="answered as environment"):
+        await revoke(BASE, "mcp-token", environment_id="other-env", http_client=client)
+    assert oauth.revoked_tokens == []

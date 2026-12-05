@@ -152,7 +152,23 @@ async def test_wait_for_thread_chunks_and_pins_run(
     # The first chunk lets the server pin the latest run; later chunks keep that run.
     assert "runId" not in sent[0]
     assert [arguments.get("runId") for arguments in sent[1:]] == ["r1", "r1"]
-    assert all(arguments["timeoutMs"] <= 50_000 for arguments in sent)
+    assert all(arguments["timeoutMs"] <= 45_000 for arguments in sent)
+
+
+async def test_wait_for_thread_until_output(
+    fake_server: FakeMcpServer, http_client: httpx2.AsyncClient
+) -> None:
+    fake_server.tools["t3_thread_wait"] = lambda _args: tool_result({
+        "threadId": "t1",
+        "runId": "r1",
+        "status": "completed",
+        "timedOut": False,
+        "output": {"ok": True},
+    })
+    async with make_client(http_client) as t3:
+        result = await t3.wait_for_thread("t1", until_output=True)
+    assert result.output == {"ok": True}
+    assert fake_server.calls[-1][1]["untilOutput"] is True
 
 
 async def test_wait_for_thread_overall_timeout(

@@ -28,7 +28,7 @@ from pyt3client.log import get_logger
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+    from collections.abc import AsyncGenerator, Mapping
 
     from websockets.asyncio.client import ClientConnection
 
@@ -188,7 +188,7 @@ class RpcSocket:
         finally:
             self._pending.pop(request_id, None)
 
-    async def stream(self, tag: str, payload: Mapping[str, JsonValue]) -> AsyncIterator[JsonValue]:
+    async def stream(self, tag: str, payload: Mapping[str, JsonValue]) -> AsyncGenerator[JsonValue]:
         """Send a streaming request and yield its items until the server ends it.
 
         Leaving the loop early interrupts the request on the server.

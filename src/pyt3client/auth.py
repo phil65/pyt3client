@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, get_args
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from pyt3client.errors import T3AuthError, T3HttpError, T3ProtocolError, transport_errors
 from pyt3client.models.auth import (
@@ -257,6 +257,61 @@ async def pair(
         access=access,
         client_id=registered.client_id,
     )
+
+
+async def revoke(
+    base_url: str,
+    token: str | SecretStr,
+    *,
+    environment_id: str | None = None,
+    http_client: httpx2.AsyncClient | None = None,
+) -> bool:
+    """Revoke an MCP access token on the server (RFC 7009, `POST /oauth/mcp/revoke`).
+
+    Returns `True` if the server accepted the revocation, or `False` if the
+    environment does not advertise a `revocation_endpoint` (older servers).
+
+    Args:
+        base_url: Environment origin, such as `http://127.0.0.1:3773`.
+        token: MCP access token to revoke.
+        environment_id: If given, verify the server's descriptor matches this id
+            before sending the token (guards against reassigned addresses).
+        http_client: Client to reuse; a short-lived one is created otherwise.
+
+    Raises:
+        T3AuthError: `environment_id` did not match the server's descriptor.
+        T3HttpError: The server returned an unexpected HTTP status.
+        T3ConnectionError: The address could not be reached.
+    """
+    origin = _normalize_base_url(base_url)
+    raw_token = token.get_secret_value() if isinstance(token, SecretStr) else token
+    async with _client_scope(http_client) as client:
+        if environment_id is not None:
+            descriptor = await fetch_descriptor(origin, http_client=client)
+            if descriptor.environment_id != environment_id:
+                msg = (
+                    f"{origin} answered as environment {descriptor.environment_id!r},"
+                    f" expected {environment_id!r}"
+                )
+                raise T3AuthError(msg)
+        metadata_response = await client.get(f"{origin}/.well-known/oauth-authorization-server")
+        if metadata_response.status_code != httpx2.codes.OK:
+            msg = "Environment does not offer MCP sign-in"
+            raise T3HttpError(
+                msg, status=metadata_response.status_code, body=metadata_response.text
+            )
+        metadata = _decode(
+            OAuthAuthorizationServerMetadata, metadata_response, "authorization server metadata"
+        )
+        if not metadata.revocation_endpoint:
+            return False
+        response = await client.post(
+            metadata.revocation_endpoint,
+            data={"token": raw_token, "token_type_hint": "access_token"},
+        )
+        if response.status_code not in {httpx2.codes.OK, httpx2.codes.NO_CONTENT}:
+            raise _oauth_error(response, "Token revocation")
+    return True
 
 
 @asynccontextmanager

@@ -30,7 +30,7 @@ the environment's MCP endpoint (`/mcp`), the interface T3 Code offers outside ag
 
 - **Headless sign-in.** `pair()` turns a one-time pairing code into a 30-day token,
   without a browser.
-- **Fully typed.** Every one of the server's ~50 tools has generated Pydantic input
+- **Fully typed.** Every one of the server's 60+ tools has generated Pydantic input
   and output models, taken from the JSON Schemas a real server advertises.
 - **Small.** It depends only on `httpx2` and `pydantic`.
 
@@ -117,8 +117,8 @@ Every command takes `--json`. With several saved environments, pick one with
 waits for an answer or approval, and 3 when `--timeout` ran out.
 
 Tokens are saved in `$XDG_CONFIG_HOME/pyt3client/credentials.json` (mode 0600).
-`pyt3 envs` lists them without the tokens. `pyt3 logout` forgets one; revoke it in
-T3 Code under Settings -> Sharing & access.
+`pyt3 envs` lists them without the tokens. `pyt3 logout` revokes the MCP token on
+the server (when supported and reachable) and forgets the saved sign-in.
 
 ## Access levels
 

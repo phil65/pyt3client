@@ -26,12 +26,13 @@ if TYPE_CHECKING:
     from pyt3client.tool import ToolSpec
 
 
-MAX_WAIT_CHUNK_SECONDS = 50.0
+MAX_WAIT_CHUNK_SECONDS = 45.0
 """Longest single `t3_thread_wait` call `wait_for_thread` makes.
 
+Matches upstream `MAX_WAIT_TIMEOUT_MS` (45_000 in `OrchestratorMcpService.ts`).
 `/mcp` sends nothing while a wait is open, and T3 Connect's edge drops idle
-requests after about 100 s, so upstream splits forwarded waits into calls of
-at most 50 s (see "Peer links" in docs/internals/remote.md upstream).
+requests after about 100 s, so upstream splits forwarded waits into chunks
+(see "Peer links" in docs/internals/remote.md upstream).
 """
 
 _WAIT_SLACK_SECONDS = 30.0
@@ -218,6 +219,7 @@ class T3Client:
         run_id: str | None = None,
         timeout: float | None = None,
         until_delegated_work_settled: bool = False,
+        until_output: bool = False,
         environment_id: str | None = None,
     ) -> ThreadWaitOutput:
         """Wait until a thread's run ends, for longer than one HTTP request may stay idle.
@@ -234,6 +236,8 @@ class T3Client:
             timeout: Overall limit in seconds; waits until the run ends otherwise.
             until_delegated_work_settled: Also wait for the run's subagents and
                 background tasks; `result_run` then names the run with the answer.
+            until_output: Also wait for the typed `output` requested via
+                `output_schema`, which a later turn may submit.
             environment_id: Linked environment the thread lives in, if not this one.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -246,6 +250,8 @@ class T3Client:
                 params.run_id = run_id
             if until_delegated_work_settled:
                 params.until_delegated_work_settled = True
+            if until_output:
+                params.until_output = True
             if environment_id is not None:
                 params.environment_id = environment_id
             result = await self.call(THREAD_WAIT, params, timeout=chunk + _WAIT_SLACK_SECONDS)

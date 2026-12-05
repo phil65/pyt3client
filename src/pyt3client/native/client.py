@@ -296,13 +296,14 @@ class T3NativeClient:
         thread_id: str | None = None,
         branch: str | None = None,
         worktree_path: str | None = None,
+        tool_overrides: Mapping[str, JsonValue] | None = None,
     ) -> tuple[str, int]:
         """Create a new thread in `project_id` (`thread.create`).
 
         Returns `(thread_id, sequence)`.
         """
         tid = thread_id or str(uuid4())
-        seq = await self.dispatch({
+        command: dict[str, JsonValue] = {
             "type": "thread.create",
             "threadId": tid,
             "projectId": project_id,
@@ -312,7 +313,10 @@ class T3NativeClient:
             "interactionMode": interaction_mode,
             "branch": branch,
             "worktreePath": worktree_path,
-        })
+        }
+        if tool_overrides is not None:
+            command["toolOverrides"] = dict(tool_overrides)
+        seq = await self.dispatch(command)
         return tid, seq
 
     async def respond_to_request(

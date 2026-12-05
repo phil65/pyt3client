@@ -22,7 +22,7 @@ from pydantic import BaseModel, JsonValue
 import typer
 
 from pyt3client import credentials as store
-from pyt3client.auth import fetch_descriptor, pair
+from pyt3client.auth import fetch_descriptor, pair, revoke
 from pyt3client.client import T3Client
 from pyt3client.errors import (
     T3AuthError,
@@ -75,8 +75,8 @@ EXIT_WAITING = 2
 EXIT_TIMEOUT = 3
 
 LOGIN_HINT = "Run `pyt3 login <url> <pairing-code>` again."
-# `t3_thread_read` pages from the oldest item for outside clients; reading
-# before the largest position T3 accepts (a JS safe integer) gives the newest page.
+# Older T3 servers paged `t3_thread_read` from the oldest item for outside clients;
+# passing the largest JS safe integer as `beforePosition` asks for the newest page on all versions.
 _NEWEST = 9_007_199_254_740_991
 
 type ThreadStatus = Literal[
@@ -487,15 +487,32 @@ def logout(
         str | None, typer.Argument(help="Environment to forget (default: --env or the only one).")
     ] = None,
 ) -> None:
-    """Forget a saved sign-in. Revoke it in T3 Code under Settings -> Sharing & access."""
+    """Revoke the MCP token (when supported and reachable) and forget a saved sign-in."""
     runtime = _runtime(ctx)
     try:
-        chosen, _ = store.select(store.load(), alias or runtime.env)
+        chosen, credentials = store.select(store.load(), alias or runtime.env)
         store.update(chosen, None)
         store.update_native(chosen, None)
     except store.StoreError as error:
         _fail(str(error))
-    typer.echo(f"Forgot {chosen}. The token stays valid until revoked in T3 Code.")
+
+    async def revoke_remote() -> bool:
+        async with runtime.http_client() as http:
+            return await revoke(
+                credentials.base_url,
+                credentials.access_token,
+                environment_id=credentials.environment_id,
+                http_client=http,
+            )
+
+    try:
+        revoked = asyncio.run(revoke_remote())
+    except T3Error, httpx2.HTTPError:
+        revoked = False
+    if revoked:
+        typer.echo(f"Revoked and forgot {chosen}.")
+    else:
+        typer.echo(f"Forgot {chosen}. The token stays valid until revoked in T3 Code.")
 
 
 def _env_summary(credentials: T3Credentials) -> dict[str, JsonValue]:
@@ -804,13 +821,18 @@ def wait_command(
     ctx: typer.Context,
     thread: Annotated[str, typer.Argument(help="Thread id.")],
     run: Annotated[str | None, typer.Option(help="Run to wait for (default: the latest).")] = None,
+    until_output: Annotated[
+        bool, typer.Option("--until-output", help="Also wait for typed output from outputSchema.")
+    ] = False,
     timeout: TimeoutOption = None,
     as_json: JsonFlag = False,
 ) -> None:
     """Wait until a thread's run ends; the exit code tells how it ended."""
 
     async def go(t3: T3Client) -> int:
-        result = await t3.wait_for_thread(thread, run_id=run, timeout=timeout)
+        result = await t3.wait_for_thread(
+            thread, run_id=run, until_output=until_output, timeout=timeout
+        )
         if as_json:
             _echo_json(result)
         else:

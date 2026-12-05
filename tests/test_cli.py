@@ -336,8 +336,34 @@ def test_pending_lists_questions(logged_in: Path, server: FakeMcpServer) -> None
 
 
 def test_logout(logged_in: Path, server: FakeMcpServer) -> None:
-    assert invoke(server, "logout").exit_code == 0
+    result = invoke(server, "logout")
+    assert result.exit_code == 0
+    assert "Forgot home." in result.stdout
     assert store.load() == {}
+
+
+def test_logout_revokes_when_supported(logged_in: Path) -> None:
+    oauth = FakeOAuthServer()
+    result = invoke(oauth, "logout")
+    assert result.exit_code == 0, result.output
+    assert "Revoked and forgot home." in result.stdout
+    assert oauth.revoked_tokens == [TOKEN]
+    assert store.load() == {}
+
+
+def test_wait_until_output(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["t3_thread_wait"] = lambda _args: tool_result({
+        "threadId": "t1",
+        "runId": "r1",
+        "status": "completed",
+        "timedOut": False,
+        "output": {"answer": 42},
+    })
+    result = invoke(server, "wait", "t1", "--until-output", "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["output"] == {"answer": 42}
+    _, arguments = server.calls[-1]
+    assert arguments["untilOutput"] is True
 
 
 @pytest.mark.parametrize(

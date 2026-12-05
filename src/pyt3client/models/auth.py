@@ -50,6 +50,8 @@ class OAuthAuthorizationServerMetadata(BaseModel):
     authorization_endpoint: str
     token_endpoint: str
     registration_endpoint: str
+    revocation_endpoint: str | None = None
+    """RFC 7009 token revocation endpoint; absent on older environments."""
     scopes_supported: list[str]
 
 
