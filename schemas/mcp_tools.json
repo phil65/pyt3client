@@ -1,7 +1,7 @@
 {
  "serverInfo": {
   "name": "T3 Code",
-  "version": "0.1.15-nightly.20261205.5786"
+  "version": "0.1.15-nightly.20261206.5825"
  },
  "tools": [
   {
@@ -500,8 +500,7 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1,
-      "description": "With `repository`, when no `url`."
+      "minimum": 1
      },
      "host": {
       "type": "string"
@@ -3460,8 +3459,7 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1,
-      "description": "With `repository`, when no `url`."
+      "minimum": 1
      },
      "host": {
       "type": "string"
@@ -12972,8 +12970,7 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1,
-      "description": "With `repository`, when no `url`."
+      "minimum": 1
      },
      "host": {
       "type": "string"
@@ -13131,8 +13128,7 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1,
-      "description": "With `repository`, when no `url`."
+      "minimum": 1
      },
      "host": {
       "type": "string"
@@ -13242,8 +13238,7 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1,
-      "description": "With `repository`, when no `url`."
+      "minimum": 1
      },
      "host": {
       "type": "string"
@@ -13363,8 +13358,7 @@
         },
         "number": {
          "type": "integer",
-         "minimum": 1,
-         "description": "With `repository`, when no `url`."
+         "minimum": 1
         },
         "host": {
          "type": "string"
