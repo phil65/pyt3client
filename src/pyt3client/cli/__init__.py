@@ -3,6 +3,8 @@
 Kept out of `pyt3client`'s own imports so the library never needs typer.
 """
 
+from pyt3client.cli._common import Runtime
 from pyt3client.cli.app import app
 
-__all__ = ["app"]
+
+__all__ = ["Runtime", "app"]

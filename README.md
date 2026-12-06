@@ -93,18 +93,39 @@ signs in once and then drives any environment it can reach, such as a homelab
 box over Tailscale or a VPS over T3 Connect.
 
 ```bash
-pip install "pyt3client[cli]"
+pip install "pyt3client[cli]"        # add [native] for live `watch` / `approve`
 
+# Auth & environments
 pyt3 login https://box.tailnet.ts.net:3773 PAIRING-CODE --name box
+pyt3 login-native https://box.tailnet.ts.net:3773 PAIRING-TOKEN   # for watch/approve
+pyt3 envs
+
+# Everyday thread shortcuts
 pyt3 models                                    # providers, models, options
+pyt3 projects                                  # list projects
 pyt3 start /srv/app "Find why the tests are slow" \
     --provider claudeAgent --model claude-haiku-5-5 --wait
 pyt3 threads                                   # or --search, --status, --project
 echo "Now fix it" | pyt3 send <thread-id> - --wait
 pyt3 show <thread-id>                          # state + latest messages
-pyt3 pending <thread-id>                       # questions the agent waits on
+pyt3 watch <thread-id>                         # live native WS stream
+pyt3 approve <thread-id> <request-id> accept   # answer native approval
+pyt3 pending <thread-id>                       # pending questions
 pyt3 answer <thread-id> <request-id> color=red
 pyt3 interrupt <thread-id>
+
+# Subcommand groups & raw MCP escape hatch
+pyt3 thread   # configure, rename, regenerate-title, organize, queue, transfer
+pyt3 project  # list, show, create, update, delete, clone, worktrees
+pyt3 env      # info (version & host pressure), prefs, theme
+pyt3 mcp      # list, set, remove (agent MCP servers)
+pyt3 schedule # list, create, run, delete
+pyt3 workflow # list, show, start, signal, questions, resume, cancel, stop
+pyt3 pr       # list, show, create, update, review, respond, merge, watch, unwatch
+pyt3 ci       # logs, rerun
+pyt3 issue    # list, show, create, comment, state
+pyt3 tools    # discover all server MCP tools & schemas
+pyt3 call <tool> '{"key": "value"}'            # invoke any MCP tool directly
 ```
 
 `start` takes a project id or any folder inside a project. Relative paths resolve

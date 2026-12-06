@@ -19,7 +19,7 @@ code is TypeScript built on Effect.
 | `src/pyt3client/mcp.py` | Minimal MCP Streamable HTTP JSON-RPC client (`McpHttpSession`). |
 | `src/pyt3client/client.py` | `T3Client`: typed `call(spec, params)`, `call_raw`, `wait_for_thread`, `list_tools`. |
 | `src/pyt3client/tool.py` | `ToolSpec[In, Out]` and `JsonOutput`. |
-| `src/pyt3client/cli/` | `pyt3` CLI (typer, `cli` extra; never imported by the library). Tests inject a transport via `Runtime` as `obj=`. |
+| `src/pyt3client/cli/` | `pyt3` CLI (typer, `cli` extra; never imported by the library), split by domain (`_common`, `app`, `auth`, `threads`, `projects`, `env`, `automation`, `forge`, `tools`). Tests inject a transport via `Runtime` as `obj=`. |
 | `src/pyt3client/credentials.py` | Saved sign-ins (`pyt3 login`): `load()`, `select()`, `save()`, `is_expired()`; native ones (`pyt3 login-native`) in `load_native()` / `save_native()` under the same aliases. No typer, so library users such as agentpool can read them. |
 | `src/pyt3client/native/` | Native WebSocket RPC (`native` extra): `sign_in_native()`, `websocket_url()`, `RpcSocket` (Effect RPC framing), `T3NativeClient` (`subscribe_thread`, `dispatch`, `respond_to_request`), hand-written stream models. |
 | `src/pyt3client/models/tools.py` | **Generated.** Input/output models + one `ToolSpec` constant per tool. Do not edit. |

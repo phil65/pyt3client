@@ -435,3 +435,374 @@ def test_saving_mcp_sign_ins_keeps_native_ones(config_home: Path) -> None:
     store.save_native({"home": native})
     store.save({"home": credentials()})
     assert store.load_native()["home"].access_token.get_secret_value() == "n"
+
+
+def test_tools_and_raw_call(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["custom_echo"] = lambda args: tool_result({"echo": args}, structured=False)
+    listed = invoke(server, "tools", "--search", "custom")
+    assert listed.exit_code == 0, listed.output
+    assert "custom_echo" in listed.stdout
+
+    schema = invoke(server, "tools", "--schema", "custom_echo")
+    assert schema.exit_code == 0, schema.output
+    assert json.loads(schema.stdout)["name"] == "custom_echo"
+
+    called = invoke(server, "call", "custom_echo", '{"a": 1}', "-p", "flag=true", "-p", "name=bob")
+    assert called.exit_code == 0, called.output
+    assert json.loads(called.stdout) == {"echo": {"a": 1, "flag": True, "name": "bob"}}
+
+    from_stdin = invoke(server, "call", "custom_echo", "-", stdin='{"fromStdin": 42}')
+    assert from_stdin.exit_code == 0, from_stdin.output
+    assert json.loads(from_stdin.stdout) == {"echo": {"fromStdin": 42}}
+
+
+def test_thread_management_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["t3_thread_configure"] = lambda _args: tool_result({"ok": True}, structured=False)
+    server.tools["t3_thread_update"] = lambda args: tool_result({
+        "threadId": args["threadId"],
+        "action": args["action"],
+        "commandId": "c1",
+        "sequence": 1,
+        "title": args.get("title") or "Auto Title",
+        "titleRegeneration": None,
+        "linkedPullRequest": None,
+        "updatedAt": NOW,
+    })
+    server.tools["t3_thread_organize"] = lambda _args: tool_result({"ok": True}, structured=False)
+    server.tools["t3_queue"] = lambda _args: tool_result({"items": []}, structured=False)
+    server.tools["t3_thread_transfer"] = lambda _args: tool_result(
+        {"threadId": "t2"}, structured=False
+    )
+
+    cfg = invoke(
+        server,
+        "thread",
+        "configure",
+        "t1",
+        "--provider",
+        "claudeAgent",
+        "--model",
+        "claude-sonnet-4-5",
+    )
+    assert cfg.exit_code == 0, cfg.output
+    assert server.calls[-1] == (
+        "t3_thread_configure",
+        {
+            "threadId": "t1",
+            "modelSelection": {"instanceId": "claudeAgent", "model": "claude-sonnet-4-5"},
+        },
+    )
+
+    renamed = invoke(server, "thread", "rename", "t1", "Better title")
+    assert renamed.exit_code == 0, renamed.output
+    assert "Better title" in renamed.stdout
+
+    org = invoke(server, "thread", "organize", "t1", "archive")
+    assert org.exit_code == 0, org.output
+    assert server.calls[-1] == ("t3_thread_organize", {"threadId": "t1", "action": "archive"})
+
+    queued = invoke(server, "thread", "queue", "t1", "list")
+    assert queued.exit_code == 0, queued.output
+    assert json.loads(queued.stdout) == {"items": []}
+
+    forked = invoke(server, "thread", "transfer", "t1", "fork", "--title", "Forked")
+    assert forked.exit_code == 0, forked.output
+    assert server.calls[-1] == (
+        "t3_thread_transfer",
+        {"threadId": "t1", "action": "fork", "title": "Forked"},
+    )
+
+
+def test_project_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["t3_project_read"] = lambda args: tool_result(project(args["projectId"], "/srv/a"))
+    server.tools["t3_project_create"] = lambda args: tool_result(
+        project("p3", args.get("workspaceRoot") or "/srv/new") | {"title": args["title"]}
+    )
+    server.tools["t3_project_update"] = lambda args: tool_result(
+        project(args["projectId"], "/srv/app") | {"title": args.get("title") or "p1"}
+    )
+    server.tools["t3_project_delete"] = lambda args: tool_result(
+        project(args["projectId"], "/srv/app")
+    )
+    server.tools["t3_project_clone"] = lambda args: tool_result({
+        "cwd": args["destinationPath"],
+        "remoteUrl": args.get("remoteUrl") or "https://example.com/repo.git",
+        "repository": None,
+    })
+    server.tools["t3_worktree_list"] = lambda _args: tool_result({
+        "isAtRepositoryRoot": True,
+        "refs": [
+            {
+                "name": "main",
+                "current": True,
+                "isDefault": True,
+                "worktreePath": "/srv/app",
+            }
+        ],
+        "isRepo": True,
+        "hasPrimaryRemote": True,
+        "nextCursor": None,
+        "totalCount": 1,
+    })
+
+    shown = invoke(server, "project", "show", "p1")
+    assert shown.exit_code == 0, shown.output
+    assert "/srv/a" in shown.stdout
+
+    created = invoke(server, "project", "create", "Demo", "/srv/demo", "--create-dir")
+    assert created.exit_code == 0, created.output
+    assert "Demo" in created.stdout
+    assert server.calls[-1][1]["createWorkspaceRootIfMissing"] is True
+
+    updated = invoke(server, "project", "update", "p1", "--title", "Renamed", "--pin")
+    assert updated.exit_code == 0, updated.output
+    assert server.calls[-1][1]["pinned"] is True
+
+    deleted = invoke(server, "project", "delete", "p1", "--force")
+    assert deleted.exit_code == 0, deleted.output
+    assert server.calls[-1][1]["force"] is True
+
+    cloned = invoke(server, "project", "clone", "/srv/cloned", "--url", "https://git.test/a/b.git")
+    assert cloned.exit_code == 0, cloned.output
+    assert "/srv/cloned" in cloned.stdout
+
+    wts = invoke(server, "project", "worktrees")
+    assert wts.exit_code == 0, wts.output
+    assert "* main" in wts.stdout
+
+
+def test_env_and_mcp_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["t3_environment_read"] = lambda _args: tool_result({
+        "environmentId": "env-1",
+        "label": "box",
+        "serverVersion": "0.1.15",
+        "platform": {"os": "linux", "arch": "x64", "machine": "laptop"},
+        "preferences": {
+            "defaultThreadEnvMode": "local",
+            "backgroundActivity": {"profile": "balanced"},
+            "sourceControlWritingStyle": {
+                "mode": "default",
+                "followChangeRequestTemplates": True,
+                "customInstructions": "",
+                "truncated": False,
+            },
+        },
+        "machine": {
+            "pressure": {"cpu": "none", "memory": "none", "io": "none", "disk": "none"},
+            "cpuCount": 8,
+            "cpuUsedPercent": 12.5,
+            "memoryAvailableGb": 16,
+            "memoryTotalGb": 32,
+            "diskFreeGb": 100,
+        },
+    })
+    server.tools["t3_mcp_servers_read"] = lambda _args: tool_result({
+        "servers": {"docs": {"url": "https://docs.example/mcp"}}
+    })
+    server.tools["t3_mcp_server_update"] = lambda args: tool_result({
+        "servers": {} if args["server"] is None else {args["name"]: args["server"]}
+    })
+
+    info = invoke(server, "env", "info")
+    assert info.exit_code == 0, info.output
+    assert "box" in info.stdout
+    assert "pressure: cpu=none" in info.stdout
+
+    listed = invoke(server, "mcp", "list")
+    assert listed.exit_code == 0, listed.output
+    assert "docs" in listed.stdout
+
+    added = invoke(server, "mcp", "set", "local", "--command", "npx", "--arg", "server")
+    assert added.exit_code == 0, added.output
+    assert server.calls[-1][1]["server"] == {"command": "npx", "args": ["server"]}
+
+    removed = invoke(server, "mcp", "remove", "local")
+    assert removed.exit_code == 0, removed.output
+    assert server.calls[-1][1]["server"] is None
+
+
+def test_schedule_and_workflow_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
+    task = {
+        "scheduledTaskId": "st-1",
+        "title": "Nightly",
+        "prompt": "Check CI",
+        "enabled": True,
+        "projectId": "p1",
+        "boundThreadId": None,
+        "freshSession": False,
+        "schedule": {"type": "interval", "everyMs": 3600000},
+        "nextRunAt": NOW,
+        "lastRunStatus": "never",
+    }
+    server.tools["list_scheduled_tasks"] = lambda _args: tool_result({"tasks": [task]})
+    server.tools["schedule_task"] = lambda _args: tool_result(task)
+    server.tools["run_scheduled_task_now"] = lambda _args: tool_result({
+        "taskId": "st-1",
+        "threadId": "t1",
+        "link": None,
+        "lastRunStatus": "running",
+        "lastRunError": None,
+        "runCount": 1,
+        "nextRunAt": NOW,
+    })
+    server.tools["delete_scheduled_task"] = lambda _args: tool_result({
+        "scheduledTaskId": "st-1",
+        "deleted": True,
+    })
+    wf_run = {
+        "runId": "wf-1",
+        "workflow": "deploy",
+        "version": 1,
+        "title": "Deploy",
+        "status": "running",
+        "detail": None,
+        "result": None,
+        "pauses": 0,
+        "retired": False,
+        "resumesAt": None,
+        "parentRunId": None,
+        "parentStep": None,
+        "startedAt": NOW,
+        "updatedAt": NOW,
+        "endedAt": None,
+    }
+    server.tools["t3_workflow"] = lambda args: tool_result(
+        {"runs": [wf_run]} if args["action"] == "list" else {"run": wf_run, "steps": []}
+    )
+
+    assert "Nightly" in invoke(server, "schedule", "list").stdout
+    created = invoke(server, "schedule", "create", "p1", "Check CI", "--every", "3600")
+    assert created.exit_code == 0, created.output
+    assert server.calls[-1][1]["schedule"] == {"type": "interval", "everyMs": 3600000}
+    assert invoke(server, "schedule", "run", "st-1").exit_code == 0
+    assert invoke(server, "schedule", "delete", "st-1").exit_code == 0
+
+    wf_list = invoke(server, "workflow", "list")
+    assert wf_list.exit_code == 0, wf_list.output
+    assert "wf-1" in wf_list.stdout
+    assert (
+        invoke(server, "workflow", "start", "deploy", "--input", '{"env": "prod"}').exit_code == 0
+    )
+    assert server.calls[-1][1]["input"] == {"env": "prod"}
+
+
+def test_pr_ci_and_issue_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["pull_request_list"] = lambda _args: tool_result({
+        "pullRequests": [
+            {
+                "host": "github.com",
+                "repository": "o/r",
+                "number": 7,
+                "url": "https://github.com/o/r/pull/7",
+                "title": "Fix bug",
+                "state": "open",
+                "isDraft": False,
+                "author": "alice",
+                "headBranch": "fix",
+                "baseBranch": "main",
+                "reviewDecision": "approved",
+                "checksState": "passing",
+                "updatedAt": NOW,
+            }
+        ],
+        "truncated": False,
+        "nextCursor": None,
+    })
+    server.tools["pull_request_read"] = lambda _args: tool_result({
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 7,
+        "url": "https://github.com/o/r/pull/7",
+        "title": "Fix bug",
+        "state": "open",
+        "isDraft": False,
+        "visibility": "public",
+        "author": "alice",
+        "headBranch": "fix",
+        "baseBranch": "main",
+        "headSha": "abc123",
+        "mergeability": "mergeable",
+        "behindBy": 0,
+        "autoMergeEnabled": False,
+        "checks": {
+            "total": 1,
+            "passed": 1,
+            "failed": [],
+            "pending": 0,
+            "skipped": 0,
+            "failingNames": [],
+            "pendingNames": [],
+        },
+        "unresolvedThreads": 0,
+    })
+    server.tools["ci_logs"] = lambda _args: tool_result({
+        "host": "github.com",
+        "repository": "o/r",
+        "number": 7,
+        "url": "https://github.com/o/r/pull/7",
+        "checks": [
+            {
+                "name": "pytest",
+                "url": None,
+                "log": "FAILED test_x",
+                "truncated": False,
+                "detail": None,
+            }
+        ],
+    })
+    server.tools["list_issues"] = lambda _args: tool_result({
+        "issues": [
+            {
+                "projectId": "p1",
+                "tracker": "github",
+                "host": "github.com",
+                "scope": "o/r",
+                "key": "42",
+                "url": "https://github.com/o/r/issues/42",
+                "displayKey": "#42",
+                "title": "Crash on start",
+                "state": {"name": "open", "category": "open"},
+                "author": "bob",
+                "assignees": [],
+                "labels": [],
+                "updatedAt": NOW,
+                "commentCount": 0,
+            }
+        ],
+        "nextCursors": {},
+        "errors": [],
+    })
+
+    prs = invoke(server, "pr", "list")
+    assert prs.exit_code == 0, prs.output
+    assert "#7" in prs.stdout
+
+    pr = invoke(server, "pr", "show", "7", "--include", "checks")
+    assert pr.exit_code == 0, pr.output
+    assert "abc123" in pr.stdout
+    assert server.calls[-1][1]["include"] == ["checks"]
+
+    logs = invoke(server, "ci", "logs", "--number", "7")
+    assert logs.exit_code == 0, logs.output
+    assert "FAILED test_x" in logs.stdout
+
+    issues = invoke(server, "issue", "list")
+    assert issues.exit_code == 0, issues.output
+    assert "#42" in issues.stdout
+
+
+def test_start_with_output_schema(logged_in: Path, server: FakeMcpServer) -> None:
+    result = invoke(
+        server,
+        "start",
+        "p1",
+        "Return JSON",
+        "--output-schema",
+        '{"type": "object", "properties": {"ok": {"type": "boolean"}}}',
+    )
+    assert result.exit_code == 0, result.output
+    _, arguments = next(call for call in server.calls if call[0] == "t3_thread_launch")
+    assert arguments["outputSchema"] == {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+    }

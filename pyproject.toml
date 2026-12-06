@@ -274,7 +274,7 @@ max-complexity = 15
 "scripts/*" = ["INP001"]
 "*tests/*" = ["D100", "PLR2004"]
 # typer turns every parameter into a CLI argument or option.
-"src/pyt3client/cli/app.py" = ["PLR0917"]
+"src/pyt3client/cli/*.py" = ["PLR0917"]
 "src/pyt3client/models/tools.py" = ["D", "E501", "N815", "RUF", "UP", "TC", "PIE790", "PYI051"]  # generated
 
 [tool.ruff.format]
