@@ -10,6 +10,7 @@ from urllib.parse import parse_qs
 import httpx2
 import pytest
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from pyt3client import T3AuthError, T3RpcError
 from pyt3client.native import (
@@ -367,3 +368,109 @@ async def test_client_subscribes_shell_and_dispatches_thread_commands() -> None:
     assert [d["type"] for d in dispatches] == ["message.dispatch", "thread.stop", "thread.visit"]
     assert dispatches[0]["text"] == "Hello!"
     assert dispatches[0]["dispatchMode"] == {"type": "start_immediately"}
+
+
+async def test_client_moves_threads_and_sets_groups() -> None:
+    from pyt3client.native import LinkedEnvironment, ThreadGroup, ThreadShell
+
+    answers: dict[str, Any] = {
+        "peerLinks.names": {"links": [{"environmentId": "env-vps", "label": "VPS"}]},
+        "threadHandoff.options": {
+            "options": [
+                {
+                    "environmentId": "env-vps",
+                    "label": "VPS",
+                    "projectId": None,
+                    "reason": None,
+                    "projectSelectionRequired": True,
+                    "projectChoices": [{"id": "p9", "title": "app", "workspaceRoot": "/srv/app"}],
+                }
+            ]
+        },
+        "threadHandoff.start": {
+            "state": "pending",
+            "handoffId": "h1",
+            "environmentId": "env-vps",
+            "label": "VPS",
+            "projectId": "p9",
+        },
+        "threadHandoff.cancel": {},
+        "threadHandoff.adopt": {},
+        "orchestration.dispatchCommand": {"sequence": 21},
+    }
+
+    async def script(connection: ServerConnection, receive: Any) -> None:
+        while True:
+            try:
+                req = await receive()
+            except ConnectionClosed:
+                return
+            if req["_tag"] != "Request":
+                continue
+            value = {"_tag": "Success", "value": answers[req["tag"]]}
+            await connection.send(frame(_tag="Exit", requestId=req["id"], exit=value))
+
+    group = ThreadGroup(id="g-1", name="release")
+    async with rpc_server(script) as (url, state):
+        host = url.removeprefix("ws://").removesuffix("/ws")
+        async with (
+            httpx2.AsyncClient(transport=_auth_transport([])) as http,
+            T3NativeClient(f"http://{host}", "bearer-1", http_client=http) as t3,
+        ):
+            links = await t3.linked_environments()
+            options = await t3.handoff_options("t1")
+            handoff = await t3.start_handoff("t1", "env-vps", project_id="p9")
+            await t3.cancel_handoff("t1", turn_item_id="item-3")
+            await t3.adopt_handoff("t1")
+            seq_join = await t3.set_thread_group("t1", group, expected_group=None)
+            seq_leave = await t3.set_thread_group("t1", None)
+
+    assert links == [LinkedEnvironment(environment_id="env-vps", label="VPS")]
+    (option,) = options
+    assert option.project_selection_required
+    assert option.project_choices is not None
+    assert option.project_choices[0].workspace_root == "/srv/app"
+    assert (handoff.state, handoff.handoff_id, handoff.project_id) == ("pending", "h1", "p9")
+    assert (seq_join, seq_leave) == (21, 21)
+
+    requests = [(f["tag"], f["payload"]) for f in state.received if f["_tag"] == "Request"]
+    sent = [
+        (tag, {k: v for k, v in payload.items() if k != "commandId"}) for tag, payload in requests
+    ]
+    assert sent == [
+        ("peerLinks.names", {}),
+        ("threadHandoff.options", {"threadId": "t1"}),
+        ("threadHandoff.start", {"threadId": "t1", "environmentId": "env-vps", "projectId": "p9"}),
+        ("threadHandoff.cancel", {"threadId": "t1", "turnItemId": "item-3"}),
+        ("threadHandoff.adopt", {"threadId": "t1"}),
+        (
+            "orchestration.dispatchCommand",
+            {
+                "type": "thread.group.set",
+                "threadId": "t1",
+                "group": {"id": "g-1", "name": "release"},
+                "expectedGroup": None,
+            },
+        ),
+        (
+            "orchestration.dispatchCommand",
+            {"type": "thread.group.set", "threadId": "t1", "group": None},
+        ),
+    ]
+
+    shell = ThreadShell.model_validate({
+        "id": "t1",
+        "projectId": "p1",
+        "title": "Moved",
+        "group": {"id": "g-1", "name": "release"},
+        "handoff": {
+            "state": "departed",
+            "handoffId": "h1",
+            "environmentId": "env-vps",
+            "label": "VPS",
+            "threadId": "t7",
+        },
+    })
+    assert shell.group == group
+    assert shell.handoff is not None
+    assert (shell.handoff.state, shell.handoff.thread_id) == ("departed", "t7")

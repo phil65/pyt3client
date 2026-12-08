@@ -10,7 +10,8 @@ then needs a short-lived ticket from `POST /api/auth/websocket-ticket` and opens
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Self
+from enum import Enum
+from typing import TYPE_CHECKING, Literal, Self
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -19,7 +20,13 @@ from pydantic import BaseModel, JsonValue, SecretStr
 
 from pyt3client.errors import T3AuthError, T3HttpError, T3ProtocolError, transport_errors
 from pyt3client.models.auth import T3NativeCredentials
-from pyt3client.native.models import parse_shell_stream_item, parse_stream_item
+from pyt3client.native.models import (
+    HandoffOption,
+    LinkedEnvironment,
+    ThreadHandoff,
+    parse_shell_stream_item,
+    parse_stream_item,
+)
 from pyt3client.native.rpc import RpcSocket
 
 
@@ -28,7 +35,12 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
-    from pyt3client.native.models import ApprovalDecision, ShellStreamItem, ThreadStreamItem
+    from pyt3client.native.models import (
+        ApprovalDecision,
+        ShellStreamItem,
+        ThreadGroup,
+        ThreadStreamItem,
+    )
 
 
 ORCHESTRATION_PROTOCOL = 2
@@ -51,6 +63,21 @@ class _Ticket(BaseModel):
 
 class _Dispatched(BaseModel):
     sequence: int
+
+
+class _Links(BaseModel):
+    links: list[LinkedEnvironment]
+
+
+class _HandoffOptions(BaseModel):
+    options: list[HandoffOption]
+
+
+class _Unset(Enum):
+    TOKEN = 0
+
+
+_UNSET: Literal[_Unset.TOKEN] = _Unset.TOKEN
 
 
 def _origin(base_url: str) -> str:
@@ -297,8 +324,11 @@ class T3NativeClient:
         branch: str | None = None,
         worktree_path: str | None = None,
         tool_overrides: Mapping[str, JsonValue] | None = None,
+        group: ThreadGroup | None = None,
     ) -> tuple[str, int]:
         """Create a new thread in `project_id` (`thread.create`).
+
+        `group` is ignored while the server's Thread groups beta is off.
 
         Returns `(thread_id, sequence)`.
         """
@@ -316,8 +346,112 @@ class T3NativeClient:
         }
         if tool_overrides is not None:
             command["toolOverrides"] = dict(tool_overrides)
+        if group is not None:
+            command["group"] = group.model_dump(mode="json")
         seq = await self.dispatch(command)
         return tid, seq
+
+    async def set_thread_group(
+        self,
+        thread_id: str,
+        group: ThreadGroup | None,
+        *,
+        expected_group: ThreadGroup | Literal[_Unset.TOKEN] | None = _UNSET,
+    ) -> int:
+        """Put a thread in `group`, or take it out with `None` (`thread.group.set`).
+
+        Args:
+            thread_id: The thread.
+            group: The group to join; threads sharing its `id` form one group across
+                projects and machines.
+            expected_group: Refuse unless the thread is in this group now (`None`: in
+                none), to not overwrite a concurrent change.
+
+        Raises:
+            T3RpcError: Refused, for example while the Thread groups beta is off.
+        """
+        command: dict[str, JsonValue] = {
+            "type": "thread.group.set",
+            "threadId": thread_id,
+            "group": group.model_dump(mode="json") if group is not None else None,
+        }
+        if not isinstance(expected_group, _Unset):
+            command["expectedGroup"] = (
+                expected_group.model_dump(mode="json") if expected_group is not None else None
+            )
+        return await self.dispatch(command)
+
+    async def linked_environments(self) -> list[LinkedEnvironment]:
+        """The unexpired linked environments' ids and names (`peerLinks.names`).
+
+        Needs only thread read access; the server's Linked environments beta must be on
+        for links to exist.
+        """
+        result = await self.socket.call("peerLinks.names", {})
+        return _Links.model_validate(result).links
+
+    async def handoff_options(self, thread_id: str) -> list[HandoffOption]:
+        """The machines `thread_id` can move to (`threadHandoff.options`).
+
+        An option with a `reason` cannot take the thread now; one with
+        `project_selection_required` needs a `project_id` from its `project_choices`.
+
+        Raises:
+            T3RpcError: `ThreadHandoffError` (`not_found`, `refused`, ...).
+        """
+        result = await self.socket.call("threadHandoff.options", {"threadId": thread_id})
+        return _HandoffOptions.model_validate(result).options
+
+    async def start_handoff(
+        self,
+        thread_id: str,
+        environment_id: str,
+        *,
+        project_id: str | None = None,
+        turn_item_id: str | None = None,
+    ) -> ThreadHandoff:
+        """Move an idle thread, with its conversation and code, to a linked machine.
+
+        Calls `threadHandoff.start`. The move sends unpushed commits, uncommitted
+        edits and new files as a git bundle (ignored files such as `.env` stay; over
+        50 MB is refused); the thread continues there in a new worktree and the copy
+        here turns read-only. Follow the returned `state` through the shell stream
+        (`ThreadShell.handoff`) until it is `departed` or `failed`.
+
+        Args:
+            thread_id: The thread to move; it has to be idle.
+            environment_id: The destination, from `handoff_options`.
+            project_id: The destination project, when the option needs one.
+            turn_item_id: The agent's `handoff_request` item this accepts, if any.
+
+        Raises:
+            T3RpcError: `ThreadHandoffError` (`refused`, `project_required`, ...).
+        """
+        payload: dict[str, JsonValue] = {"threadId": thread_id, "environmentId": environment_id}
+        if project_id is not None:
+            payload["projectId"] = project_id
+        if turn_item_id is not None:
+            payload["turnItemId"] = turn_item_id
+        result = await self.socket.call("threadHandoff.start", payload)
+        return ThreadHandoff.model_validate(result)
+
+    async def cancel_handoff(self, thread_id: str, *, turn_item_id: str | None = None) -> None:
+        """Cancel a move still waiting on its turn, or decline the agent's request.
+
+        Calls `threadHandoff.cancel`; with `turn_item_id` it declines that
+        `handoff_request`.
+        """
+        payload: dict[str, JsonValue] = {"threadId": thread_id}
+        if turn_item_id is not None:
+            payload["turnItemId"] = turn_item_id
+        await self.socket.call("threadHandoff.cancel", payload)
+
+    async def adopt_handoff(self, thread_id: str) -> None:
+        """Make a thread moved here over a limited link an ordinary thread (`threadHandoff.adopt`).
+
+        Call it on the destination environment.
+        """
+        await self.socket.call("threadHandoff.adopt", {"threadId": thread_id})
 
     async def respond_to_request(
         self,

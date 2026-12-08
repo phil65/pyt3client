@@ -191,6 +191,69 @@ class LatestVisibleMessageSummary(_Open):
     created_at: str | None = None
 
 
+class ThreadGroup(_Open):
+    """A thread group (`ThreadGroup`): threads sharing `id` form one group across machines.
+
+    `id` is 1-64 characters of `[a-zA-Z0-9_-]` (a UUID works); `name` a short topic,
+    at most 80 characters. Groups need the server's Thread groups beta.
+    """
+
+    id: str
+    name: str
+
+
+class ThreadHandoff(_Open):
+    """A thread's move to another machine (`OrchestrationV2ThreadHandoff`).
+
+    `state` goes `pending` (proposed or accepted, waiting for the turn to end) ->
+    `departing` (the git bundle and conversation are being sent) -> `departed`
+    (`thread_id` names the thread on the destination; the copy here is read-only),
+    or `failed` (`last_error`).
+    """
+
+    state: Literal["pending", "departing", "departed", "failed"]
+    handoff_id: str
+    environment_id: str
+    label: str
+    project_id: str | None = None
+    continuation_prompt: str | None = None
+    accepted_at: str | None = None
+    thread_id: str | None = None
+    """For `departed`: the thread on the destination."""
+    last_error: str | None = None
+    """For `failed`: why the move did not happen."""
+
+
+class HandoffProjectChoice(_Open):
+    """A destination project a move may land in (`ThreadHandoffProjectChoice`)."""
+
+    id: str
+    title: str
+    workspace_root: str
+
+
+class HandoffOption(_Open):
+    """A machine a thread can move to (`ThreadHandoffOption`).
+
+    `reason` is set when the move is not possible there now (and says why).
+    With `project_selection_required`, pass one of `project_choices` as `project_id`.
+    """
+
+    environment_id: str
+    label: str
+    project_id: str | None = None
+    reason: str | None = None
+    project_selection_required: bool | None = None
+    project_choices: list[HandoffProjectChoice] | None = None
+
+
+class LinkedEnvironment(_Open):
+    """A linked environment's name (`PeerLinkName`), from `peerLinks.names`."""
+
+    environment_id: str
+    label: str
+
+
 class ThreadShell(_Open):
     """A thread row in the workspace shell (`OrchestrationV2ThreadShell`)."""
 
@@ -217,6 +280,9 @@ class ThreadShell(_Open):
     updated_at: str | None = None
     created_at: str | None = None
     deleted_at: str | None = None
+    group: ThreadGroup | None = None
+    handoff: ThreadHandoff | None = None
+    """Set while the thread moves to another machine, or after it moved there."""
 
 
 class ShellSnapshotData(_Open):

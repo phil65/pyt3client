@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, Annotated, Literal
 import typer
 
 from pyt3client.cli._common import (
+    EXIT_FAILED,
     EXIT_OK,
+    EXIT_TIMEOUT,
     JsonFlag,
     ThreadStatus,
     TimeoutOption,
@@ -58,7 +60,7 @@ if TYPE_CHECKING:
     from pyt3client.client import T3Client
     from pyt3client.models.auth import InteractionMode, RuntimeMode
     from pyt3client.native import T3NativeClient
-    from pyt3client.native.models import ApprovalDecision
+    from pyt3client.native.models import ApprovalDecision, HandoffOption, ThreadHandoff
 
 
 thread_app = typer.Typer(
@@ -758,3 +760,130 @@ def register(app: typer.Typer) -> None:
             return EXIT_OK
 
         run_native(ctx, go)
+
+    @app.command(rich_help_panel="Live Native RPC")
+    def links(ctx: typer.Context, as_json: JsonFlag = False) -> None:
+        """List the linked environments (your other machines) over native RPC (`login-native`)."""
+
+        async def go(t3: T3NativeClient) -> int:
+            linked = await t3.linked_environments()
+            if as_json:
+                echo_json([dump_model(link) for link in linked])
+            elif not linked:
+                typer.echo("No linked environments (Settings -> Labs -> Linked environments).")
+            for link in linked:
+                typer.echo(f"{link.environment_id}\t{link.label}")
+            return EXIT_OK
+
+        run_native(ctx, go)
+
+    @app.command(rich_help_panel="Live Native RPC")
+    def move(
+        ctx: typer.Context,
+        thread: Annotated[str, typer.Argument(help="Thread id; it has to be idle.")],
+        machine: Annotated[
+            str | None,
+            typer.Argument(help="Destination environment id or label; omit to list the choices."),
+        ] = None,
+        project: Annotated[
+            str | None, typer.Option(help="Destination project id, when the machine asks for one.")
+        ] = None,
+        wait: Annotated[
+            bool, typer.Option("--wait", help="Follow the move until it departed or failed.")
+        ] = False,
+        timeout: TimeoutOption = None,
+        as_json: JsonFlag = False,
+    ) -> None:
+        """Move a thread with its conversation and code to a linked machine (`login-native`).
+
+        Unpushed commits, uncommitted edits and new files travel with it; ignored files
+        (`.env`) stay. The thread continues there in a new worktree, the copy here turns
+        read-only.
+        """
+
+        def describe(option: HandoffOption) -> str:
+            line = f"{option.environment_id}\t{option.label}"
+            if option.reason:
+                return f"{line}\tunavailable: {option.reason}"
+            if option.project_selection_required and option.project_choices:
+                choices = ", ".join(f"{c.id} ({c.workspace_root})" for c in option.project_choices)
+                return f"{line}\tneeds --project: {choices}"
+            return line
+
+        async def go(t3: T3NativeClient) -> int:
+            options = await t3.handoff_options(thread)
+            if machine is None:
+                if as_json:
+                    echo_json([dump_model(option) for option in options])
+                elif not options:
+                    typer.echo("No machine can take this thread (no linked environments).")
+                for option in options:
+                    typer.echo(describe(option))
+                return EXIT_OK
+            wanted = machine.casefold()
+            chosen = next(
+                (o for o in options if wanted in (o.environment_id.casefold(), o.label.casefold())),
+                None,
+            )
+            if chosen is None:
+                names = ", ".join(f"{o.label} ({o.environment_id})" for o in options) or "none"
+                fail(f"no machine {machine!r} for this thread; choices: {names}")
+            if chosen.reason:
+                fail(f"{chosen.label} cannot take the thread: {chosen.reason}")
+            project_id = project or chosen.project_id
+            if project_id is None and chosen.project_selection_required:
+                fail(f"{chosen.label} needs a project", hint=f"pass --project: {describe(chosen)}")
+            handoff = await t3.start_handoff(thread, chosen.environment_id, project_id=project_id)
+            if wait and handoff.state not in ("departed", "failed"):
+                handoff = await _follow_handoff(t3, thread, handoff, timeout, quiet=as_json)
+            if as_json:
+                echo_json(dump_model(handoff))
+            elif handoff.state == "departed":
+                typer.echo(f"Moved to {handoff.label}: thread {handoff.thread_id}.")
+            elif handoff.state == "failed":
+                typer.echo(f"Move to {handoff.label} failed: {handoff.last_error}")
+            else:
+                typer.echo(
+                    f"Move to {handoff.label} {handoff.state} (handoff {handoff.handoff_id})."
+                )
+            if handoff.state == "failed":
+                return EXIT_FAILED
+            return EXIT_OK if handoff.state == "departed" or not wait else EXIT_TIMEOUT
+
+        run_native(ctx, go)
+
+
+async def _follow_handoff(
+    t3: T3NativeClient,
+    thread_id: str,
+    handoff: ThreadHandoff,
+    timeout: float | None,
+    *,
+    quiet: bool,
+) -> ThreadHandoff:
+    """Follow the shell stream until the thread's move departed or failed, or `timeout`."""
+    from pyt3client.native.models import ShellSnapshot, ShellThreadUpdated
+
+    def report(update: ThreadHandoff) -> ThreadHandoff:
+        if not quiet and update.state != handoff.state:
+            typer.echo(f"[{update.state}] {update.label}", err=True)
+        return update
+
+    try:
+        async with asyncio.timeout(timeout):
+            async for item in t3.subscribe_shell():
+                threads = (
+                    item.snapshot.threads
+                    if isinstance(item, ShellSnapshot)
+                    else [item.thread]
+                    if isinstance(item, ShellThreadUpdated)
+                    else []
+                )
+                for shell in threads:
+                    if shell.id == thread_id and shell.handoff is not None:
+                        handoff = report(shell.handoff)
+                if handoff.state in ("departed", "failed"):
+                    break
+    except TimeoutError:
+        pass
+    return handoff
