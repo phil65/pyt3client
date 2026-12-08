@@ -536,6 +536,12 @@ def test_thread_group_force_stop_and_queue_reorder(logged_in: Path, server: Fake
     both = invoke(server, "thread", "group", "t1", "--ungroup", "--name", "x")
     assert both.exit_code == 1
     assert "--ungroup" in both.output
+    blank_id = invoke(server, "thread", "group", "t1", "--name", "x", "--id", "")
+    assert blank_id.exit_code == 1
+    assert "is not a group id" in blank_id.output
+    blank_name = invoke(server, "thread", "group", "t1", "--name", " ")
+    assert blank_name.exit_code == 1
+    assert "non-empty --name" in blank_name.output
 
     stopped = invoke(server, "thread", "force-stop", "t1", "r1")
     assert stopped.exit_code == 0, stopped.output

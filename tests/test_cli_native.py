@@ -9,11 +9,12 @@ from pydantic import SecretStr
 import pytest
 from typer.testing import CliRunner
 
-from pyt3client import T3NativeCredentials, credentials as store
+from pyt3client import T3NativeCredentials, T3RpcError, credentials as store
 from pyt3client.cli import app
 import pyt3client.native as native_module
 from pyt3client.native import (
     HandoffOption,
+    LinkedEnvironment,
     PeerLink,
     PeerLinkRemoved,
     ThreadHandoff,
@@ -79,6 +80,7 @@ class FakeNativeClient:
     started: ClassVar[list[tuple[str, str, str | None]]] = []  # moves and links
     shell: ClassVar[list[dict[str, Any]]] = []
     options: ClassVar[list[dict[str, Any]]] = []
+    names_only: ClassVar[bool] = False
 
     @classmethod
     def from_credentials(cls, credentials: T3NativeCredentials, **_: Any) -> Self:
@@ -92,14 +94,21 @@ class FakeNativeClient:
         pass
 
     async def list_links(self) -> list[PeerLink]:
+        if self.names_only:
+            raise T3RpcError("peerLinks.list", "EnvironmentAuthorizationError: needs access:read")
         return [PeerLink.model_validate({**LINK, "status": "reachable"})]
+
+    async def linked_environments(self) -> list[LinkedEnvironment]:
+        return [LinkedEnvironment(environment_id="env-vps", label="VPS")]
 
     async def link_environment(self, url: str, pairing_code: str, *, access: str) -> PeerLink:
         self.started.append(("link", url, f"{pairing_code}/{access}"))
         return PeerLink.model_validate(LINK)
 
     async def unlink_environment(self, environment_id: str) -> PeerLinkRemoved:
-        return PeerLinkRemoved(removed=environment_id == "env-vps", ended_there=True)
+        return PeerLinkRemoved(
+            removed=environment_id.startswith("env-vps"), ended_there=environment_id == "env-vps"
+        )
 
     async def handoff_options(self, thread_id: str) -> list[HandoffOption]:
         assert thread_id == "t1"
@@ -135,6 +144,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeNativeCl
     FakeNativeClient.started = []
     FakeNativeClient.shell = DEPARTED_STREAM
     FakeNativeClient.options = OPTIONS
+    FakeNativeClient.names_only = False
     return FakeNativeClient
 
 
@@ -151,6 +161,16 @@ def test_link_and_unlink(native: type[FakeNativeClient]) -> None:
     assert native.started == [("link", "https://vps.example", "CODE/auto")]
     assert CliRunner().invoke(app, ["unlink", "env-vps"]).output == "Unlinked env-vps.\n"
     assert CliRunner().invoke(app, ["unlink", "env-x"]).output == "No link to env-x.\n"
+    half = CliRunner().invoke(app, ["unlink", "env-vps-old"])
+    assert half.exit_code == 0
+    assert "did not end the link's session" in half.output
+
+
+def test_links_fall_back_to_names_without_access_read(native: type[FakeNativeClient]) -> None:
+    native.names_only = True
+    result = CliRunner().invoke(app, ["links"])
+    assert result.exit_code == 0, result.output
+    assert result.output == "env-vps\tVPS\n"
 
 
 def test_move_without_machine_lists_choices(native: type[FakeNativeClient]) -> None:

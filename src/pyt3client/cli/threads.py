@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import aclosing
 import json
+import re
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
 
@@ -62,12 +63,19 @@ from pyt3client.models.tools import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pydantic import JsonValue
 
     from pyt3client.client import T3Client
     from pyt3client.models.auth import InteractionMode, McpAccess, RuntimeMode
     from pyt3client.native import T3NativeClient
-    from pyt3client.native.models import ApprovalDecision, HandoffOption, ThreadHandoff
+    from pyt3client.native.models import (
+        ApprovalDecision,
+        HandoffOption,
+        LinkedEnvironment,
+        ThreadHandoff,
+    )
 
 
 thread_app = typer.Typer(
@@ -320,14 +328,16 @@ def thread_group(
     """
     if ungroup == (name is not None or group_id is not None):
         fail("pass --name (and optionally --id) to group, or --ungroup")
-    if not ungroup and name is None:
-        fail("a group needs --name")
+    if not ungroup and not (name or "").strip():
+        fail("a group needs a non-empty --name")
+    if group_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", group_id):
+        fail(f"--id {group_id!r} is not a group id (1-64 of A-Z a-z 0-9 _ -)")
 
     async def go(t3: T3Client) -> int:
         if name is None:
             params = ThreadGroupInput(thread_id=thread, action="ungroup")
         else:
-            group = Group(id=group_id or str(uuid4()), name=name)
+            group = Group(id=group_id if group_id is not None else str(uuid4()), name=name.strip())
             params = ThreadGroupInput(thread_id=thread, action="group", group=group)
         result = await t3.call(THREAD_GROUP, params)
         if as_json:
@@ -839,15 +849,27 @@ def register(app: typer.Typer) -> None:
         """List the linked environments (your other machines) with access and health."""
 
         async def go(t3: T3NativeClient) -> int:
-            linked = await t3.list_links()
+            from pyt3client.errors import T3RpcError
+            from pyt3client.native.models import PeerLink
+
+            try:
+                linked: Sequence[PeerLink | LinkedEnvironment] = await t3.list_links()
+            except T3RpcError as error:
+                # Without `access:read` only the names are readable.
+                if not error.message.startswith("EnvironmentAuthorizationError"):
+                    raise
+                linked = await t3.linked_environments()
             if as_json:
                 echo_json([dump_model(link) for link in linked])
             elif not linked:
                 typer.echo("No linked environments (link one with `pyt3 link <url> <code>`).")
             else:
                 for link in linked:
-                    line = f"{link.environment_id}\t{link.label}\t{link.status}\t{link.access}"
-                    typer.echo(f"{line}\t{' '.join(link.urls)}")
+                    line = f"{link.environment_id}\t{link.label}"
+                    if isinstance(link, PeerLink):
+                        urls = " ".join(link.urls)
+                        line = f"{line}\t{link.status or '-'}\t{link.access}\t{urls}"
+                    typer.echo(line)
             return EXIT_OK
 
         run_native(ctx, go)
@@ -895,6 +917,12 @@ def register(app: typer.Typer) -> None:
                 echo_json(dump_model(result))
             elif result.removed:
                 typer.echo(f"Unlinked {environment}.")
+                if result.ended_there is False:
+                    typer.echo(
+                        "warning: the other machine did not end the link's session;"
+                        " revoke it there (Settings -> Sharing & access).",
+                        err=True,
+                    )
             else:
                 typer.echo(f"No link to {environment}.")
             return EXIT_OK
