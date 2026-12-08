@@ -1,5 +1,6 @@
 """`pyt3` commands over native RPC, against a fake `T3NativeClient`."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 from typing import TYPE_CHECKING, Any, ClassVar, Self
@@ -14,16 +15,15 @@ import pyt3client.native as native_module
 from pyt3client.native import (
     HandoffOption,
     LinkedEnvironment,
-    ShellSnapshot,
-    ShellThreadUpdated,
     ThreadHandoff,
+    parse_shell_stream_item,
 )
 
 from .conftest import BASE_URL
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator
     from pathlib import Path
 
     from pyt3client.native import ShellStreamItem
@@ -43,12 +43,33 @@ OPTIONS = [
 ]
 
 
-def _shell_thread(handoff: dict[str, Any]) -> dict[str, Any]:
+PENDING = {"state": "pending", "handoffId": "h1", "environmentId": "env-vps", "label": "VPS"}
+
+
+def _shell_thread(handoff: dict[str, Any] | None) -> dict[str, Any]:
     return {"id": "t1", "projectId": "p1", "title": "Fix", "handoff": handoff}
+
+
+def _updated(handoff: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "kind": "thread.updated",
+        "sequence": 2,
+        "location": "active",
+        "thread": _shell_thread(handoff),
+    }
+
+
+DEPARTED_STREAM = [
+    {"kind": "snapshot", "snapshot": {"threads": [_shell_thread(PENDING)]}},
+    _updated({**PENDING, "state": "departing"}),
+    _updated({**PENDING, "state": "departed", "threadId": "t7"}),
+]
 
 
 class FakeNativeClient:
     started: ClassVar[list[tuple[str, str, str | None]]] = []
+    shell: ClassVar[list[dict[str, Any]]] = []
+    options: ClassVar[list[dict[str, Any]]] = []
 
     @classmethod
     def from_credentials(cls, credentials: T3NativeCredentials, **_: Any) -> Self:
@@ -66,7 +87,7 @@ class FakeNativeClient:
 
     async def handoff_options(self, thread_id: str) -> list[HandoffOption]:
         assert thread_id == "t1"
-        return [HandoffOption.model_validate(o) for o in OPTIONS]
+        return [HandoffOption.model_validate(o) for o in self.options]
 
     async def start_handoff(
         self, thread_id: str, environment_id: str, *, project_id: str | None = None
@@ -76,27 +97,10 @@ class FakeNativeClient:
             state="pending", handoff_id="h1", environment_id=environment_id, label="VPS"
         )
 
-    async def subscribe_shell(self) -> AsyncIterator[ShellStreamItem]:
-        pending = {
-            "state": "pending",
-            "handoffId": "h1",
-            "environmentId": "env-vps",
-            "label": "VPS",
-        }
-        yield ShellSnapshot.model_validate({
-            "kind": "snapshot",
-            "snapshot": {"threads": [_shell_thread(pending)]},
-        })
-        for state in ("departing", "departed"):
-            handoff = {**pending, "state": state}
-            if state == "departed":
-                handoff["threadId"] = "t7"
-            yield ShellThreadUpdated.model_validate({
-                "kind": "thread.updated",
-                "sequence": 2,
-                "location": "active",
-                "thread": _shell_thread(handoff),
-            })
+    async def subscribe_shell(self) -> AsyncGenerator[ShellStreamItem]:
+        for value in self.shell:
+            yield parse_shell_stream_item(value)
+        await asyncio.sleep(10)  # a live stream stays open
 
 
 @pytest.fixture
@@ -113,6 +117,8 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeNativeCl
         )
     })
     FakeNativeClient.started = []
+    FakeNativeClient.shell = DEPARTED_STREAM
+    FakeNativeClient.options = OPTIONS
     return FakeNativeClient
 
 
@@ -158,3 +164,59 @@ def test_move_refuses_unavailable_or_unprojected_machines(
     assert moved.exit_code == 0, moved.output
     assert json.loads(moved.output)["state"] == "pending"
     assert native.started == [("t1", "env-box", "p3")]
+
+
+def test_json_output_is_only_json(native: type[FakeNativeClient]) -> None:
+    links = CliRunner().invoke(app, ["links", "--json"])
+    assert json.loads(links.output) == [{"environmentId": "env-vps", "label": "VPS"}]
+    listed = CliRunner().invoke(app, ["move", "t1", "--json"])
+    assert [o["environmentId"] for o in json.loads(listed.output)] == [
+        "env-vps",
+        "env-mac",
+        "env-box",
+    ]
+    moved = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait", "--json"])
+    assert moved.exit_code == 0, moved.output
+    result = json.loads(moved.output)
+    assert (result["state"], result["threadId"], result["outcome"]) == ("departed", "t7", "done")
+
+
+def test_move_needs_an_unambiguous_machine(native: type[FakeNativeClient]) -> None:
+    native.options = [
+        {"environmentId": "env-1", "label": "MacBook", "projectId": "p1", "reason": None},
+        {"environmentId": "env-2", "label": "macbook", "projectId": "p1", "reason": None},
+    ]
+    ambiguous = CliRunner().invoke(app, ["move", "t1", "MacBook"])
+    assert ambiguous.exit_code == 1
+    assert "names several machines; pass one environment id: env-1, env-2" in ambiguous.output
+    by_id = CliRunner().invoke(app, ["move", "t1", "env-2"])
+    assert by_id.exit_code == 0, by_id.output
+    assert native.started == [("t1", "env-2", "p1")]
+
+
+@pytest.mark.parametrize(
+    ("stream", "message"),
+    [
+        pytest.param([_updated(PENDING), _updated(None)], "Move to VPS cancelled.", id="cancelled"),
+        pytest.param(
+            [{"kind": "thread.removed", "sequence": 3, "location": "active", "threadId": "t1"}],
+            "Move to VPS removed.",
+            id="archived",
+        ),
+    ],
+)
+def test_move_wait_ends_when_the_move_goes_away(
+    native: type[FakeNativeClient], stream: list[dict[str, Any]], message: str
+) -> None:
+    native.shell = stream
+    result = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait"])
+    assert result.exit_code == 1
+    assert result.output.endswith(f"{message}\n")
+
+
+def test_move_wait_ignores_an_older_handoff_and_times_out(native: type[FakeNativeClient]) -> None:
+    old = {**PENDING, "handoffId": "h0", "state": "failed", "lastError": "offline"}
+    native.shell = [_updated(old)]
+    result = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait", "--timeout", "0.2"])
+    assert result.exit_code == 3
+    assert "Move to VPS pending (handoff h1)." in result.output

@@ -1,6 +1,7 @@
 """Thread driving, live native streaming/approvals, and `pyt3 thread` management commands."""
 
 import asyncio
+from contextlib import aclosing
 import json
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -771,8 +772,9 @@ def register(app: typer.Typer) -> None:
                 echo_json([dump_model(link) for link in linked])
             elif not linked:
                 typer.echo("No linked environments (Settings -> Labs -> Linked environments).")
-            for link in linked:
-                typer.echo(f"{link.environment_id}\t{link.label}")
+            else:
+                for link in linked:
+                    typer.echo(f"{link.environment_id}\t{link.label}")
             return EXIT_OK
 
         run_native(ctx, go)
@@ -798,17 +800,9 @@ def register(app: typer.Typer) -> None:
 
         Unpushed commits, uncommitted edits and new files travel with it; ignored files
         (`.env`) stay. The thread continues there in a new worktree, the copy here turns
-        read-only.
+        read-only. With `--wait`: exit 0 once departed, 1 if it failed or was cancelled,
+        3 on `--timeout`.
         """
-
-        def describe(option: HandoffOption) -> str:
-            line = f"{option.environment_id}\t{option.label}"
-            if option.reason:
-                return f"{line}\tunavailable: {option.reason}"
-            if option.project_selection_required and option.project_choices:
-                choices = ", ".join(f"{c.id} ({c.workspace_root})" for c in option.project_choices)
-                return f"{line}\tneeds --project: {choices}"
-            return line
 
         async def go(t3: T3NativeClient) -> int:
             options = await t3.handoff_options(thread)
@@ -817,40 +811,73 @@ def register(app: typer.Typer) -> None:
                     echo_json([dump_model(option) for option in options])
                 elif not options:
                     typer.echo("No machine can take this thread (no linked environments).")
-                for option in options:
-                    typer.echo(describe(option))
+                else:
+                    for option in options:
+                        typer.echo(_describe_option(option))
                 return EXIT_OK
-            wanted = machine.casefold()
-            chosen = next(
-                (o for o in options if wanted in (o.environment_id.casefold(), o.label.casefold())),
-                None,
-            )
-            if chosen is None:
-                names = ", ".join(f"{o.label} ({o.environment_id})" for o in options) or "none"
-                fail(f"no machine {machine!r} for this thread; choices: {names}")
+            chosen = _pick_option(options, machine)
             if chosen.reason:
                 fail(f"{chosen.label} cannot take the thread: {chosen.reason}")
             project_id = project or chosen.project_id
             if project_id is None and chosen.project_selection_required:
-                fail(f"{chosen.label} needs a project", hint=f"pass --project: {describe(chosen)}")
+                fail(
+                    f"{chosen.label} needs a project",
+                    hint=f"pass --project: {_describe_option(chosen)}",
+                )
             handoff = await t3.start_handoff(thread, chosen.environment_id, project_id=project_id)
+            outcome = "started"
             if wait and handoff.state not in ("departed", "failed"):
-                handoff = await _follow_handoff(t3, thread, handoff, timeout, quiet=as_json)
+                handoff, outcome = await _follow_handoff(
+                    t3, thread, handoff, timeout, quiet=as_json
+                )
             if as_json:
-                echo_json(dump_model(handoff))
+                echo_json({**_dump_handoff(handoff), "outcome": outcome})
             elif handoff.state == "departed":
                 typer.echo(f"Moved to {handoff.label}: thread {handoff.thread_id}.")
             elif handoff.state == "failed":
                 typer.echo(f"Move to {handoff.label} failed: {handoff.last_error}")
+            elif outcome in ("cancelled", "removed"):
+                typer.echo(f"Move to {handoff.label} {outcome}.")
             else:
                 typer.echo(
                     f"Move to {handoff.label} {handoff.state} (handoff {handoff.handoff_id})."
                 )
-            if handoff.state == "failed":
+            if handoff.state == "failed" or outcome in ("cancelled", "removed", "closed"):
                 return EXIT_FAILED
-            return EXIT_OK if handoff.state == "departed" or not wait else EXIT_TIMEOUT
+            if outcome == "timeout":
+                return EXIT_TIMEOUT
+            return EXIT_OK
 
         run_native(ctx, go)
+
+
+def _dump_handoff(handoff: ThreadHandoff) -> dict[str, JsonValue]:
+    return handoff.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
+def _describe_option(option: HandoffOption) -> str:
+    line = f"{option.environment_id}\t{option.label}"
+    if option.reason:
+        return f"{line}\tunavailable: {option.reason}"
+    if option.project_selection_required:
+        choices = ", ".join(f"{c.id} ({c.workspace_root})" for c in option.project_choices or [])
+        return f"{line}\tneeds --project: {choices or 'a project id on that machine'}"
+    return line
+
+
+def _pick_option(options: list[HandoffOption], machine: str) -> HandoffOption:
+    """The option whose environment id is `machine`, else the one labelled so (case ignored)."""
+    if exact := [o for o in options if o.environment_id == machine]:
+        return exact[0]
+    wanted = machine.casefold()
+    matches = [o for o in options if wanted in (o.environment_id.casefold(), o.label.casefold())]
+    if len(matches) > 1:
+        ids = ", ".join(o.environment_id for o in matches)
+        fail(f"{machine!r} names several machines; pass one environment id: {ids}")
+    if not matches:
+        names = ", ".join(f"{o.label} ({o.environment_id})" for o in options) or "none"
+        fail(f"no machine {machine!r} for this thread; choices: {names}")
+    return matches[0]
 
 
 async def _follow_handoff(
@@ -860,30 +887,42 @@ async def _follow_handoff(
     timeout: float | None,
     *,
     quiet: bool,
-) -> ThreadHandoff:
-    """Follow the shell stream until the thread's move departed or failed, or `timeout`."""
-    from pyt3client.native.models import ShellSnapshot, ShellThreadUpdated
+) -> tuple[ThreadHandoff, str]:
+    """Follow the shell stream until this move ends.
 
-    def report(update: ThreadHandoff) -> ThreadHandoff:
-        if not quiet and update.state != handoff.state:
-            typer.echo(f"[{update.state}] {update.label}", err=True)
-        return update
+    Returns the last state seen and how the wait ended: `done` (departed or failed),
+    `cancelled` (the thread lost its handoff), `removed` (the thread was deleted),
+    `closed` (the stream ended) or `timeout`.
+    """
+    from pyt3client.native.models import ShellSnapshot, ShellThreadRemoved, ShellThreadUpdated
 
+    seen = False
     try:
         async with asyncio.timeout(timeout):
-            async for item in t3.subscribe_shell():
-                threads = (
-                    item.snapshot.threads
-                    if isinstance(item, ShellSnapshot)
-                    else [item.thread]
-                    if isinstance(item, ShellThreadUpdated)
-                    else []
-                )
-                for shell in threads:
-                    if shell.id == thread_id and shell.handoff is not None:
-                        handoff = report(shell.handoff)
-                if handoff.state in ("departed", "failed"):
-                    break
+            async with aclosing(t3.subscribe_shell()) as stream:
+                async for item in stream:
+                    if isinstance(item, ShellThreadRemoved) and item.thread_id == thread_id:
+                        return handoff, "removed"
+                    if isinstance(item, ShellSnapshot):
+                        threads = item.snapshot.threads
+                    elif isinstance(item, ShellThreadUpdated):
+                        threads = [item.thread]
+                    else:
+                        continue
+                    for shell in threads:
+                        if shell.id != thread_id:
+                            continue
+                        update = shell.handoff
+                        if update is None or update.handoff_id != handoff.handoff_id:
+                            if seen:
+                                return handoff, "cancelled"
+                            continue
+                        seen = True
+                        if not quiet and update.state != handoff.state:
+                            typer.echo(f"[{update.state}] {update.label}", err=True)
+                        handoff = update
+                    if handoff.state in ("departed", "failed"):
+                        return handoff, "done"
     except TimeoutError:
-        pass
-    return handoff
+        return handoff, "timeout"
+    return handoff, "closed"

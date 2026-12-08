@@ -31,7 +31,7 @@ from pyt3client.native.rpc import RpcSocket
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
@@ -226,7 +226,7 @@ class T3NativeClient:
 
     async def subscribe_shell(
         self, *, after_sequence: int | None = None
-    ) -> AsyncIterator[ShellStreamItem]:
+    ) -> AsyncGenerator[ShellStreamItem]:
         """Workspace shell snapshot (projects and threads), then live updates (`subscribeShell`)."""
         payload: dict[str, JsonValue] = {}
         if after_sequence is not None:
@@ -236,7 +236,7 @@ class T3NativeClient:
 
     async def subscribe_thread(
         self, thread_id: str, *, after_sequence: int | None = None
-    ) -> AsyncIterator[ThreadStreamItem]:
+    ) -> AsyncGenerator[ThreadStreamItem]:
         """The thread's snapshot, then its events as they happen (`subscribeThread`).
 
         Args:
@@ -266,11 +266,7 @@ class T3NativeClient:
         """
         payload = {"commandId": str(uuid4()), **command}
         result = await self.socket.call("orchestration.dispatchCommand", payload)
-        try:
-            return _Dispatched.model_validate(result).sequence
-        except ValueError as error:
-            msg = f"dispatchCommand: unexpected result {result!r}"
-            raise T3ProtocolError(msg) from error
+        return _parse(_Dispatched, result, "dispatchCommand").sequence
 
     async def send_message(
         self,
@@ -388,7 +384,7 @@ class T3NativeClient:
         for links to exist.
         """
         result = await self.socket.call("peerLinks.names", {})
-        return _Links.model_validate(result).links
+        return _parse(_Links, result, "peerLinks.names").links
 
     async def handoff_options(self, thread_id: str) -> list[HandoffOption]:
         """The machines `thread_id` can move to (`threadHandoff.options`).
@@ -400,7 +396,7 @@ class T3NativeClient:
             T3RpcError: `ThreadHandoffError` (`not_found`, `refused`, ...).
         """
         result = await self.socket.call("threadHandoff.options", {"threadId": thread_id})
-        return _HandoffOptions.model_validate(result).options
+        return _parse(_HandoffOptions, result, "threadHandoff.options").options
 
     async def start_handoff(
         self,
@@ -433,7 +429,7 @@ class T3NativeClient:
         if turn_item_id is not None:
             payload["turnItemId"] = turn_item_id
         result = await self.socket.call("threadHandoff.start", payload)
-        return ThreadHandoff.model_validate(result)
+        return _parse(ThreadHandoff, result, "threadHandoff.start")
 
     async def cancel_handoff(self, thread_id: str, *, turn_item_id: str | None = None) -> None:
         """Cancel a move still waiting on its turn, or decline the agent's request.
@@ -483,6 +479,14 @@ class T3NativeClient:
         if feedback is not None:
             command["feedback"] = feedback
         return await self.dispatch(command)
+
+
+def _parse[ModelT: BaseModel](model: type[ModelT], result: JsonValue, method: str) -> ModelT:
+    try:
+        return model.model_validate(result)
+    except ValueError as error:
+        msg = f"{method}: unexpected result {result!r}"
+        raise T3ProtocolError(msg) from error
 
 
 def _client(client: httpx2.AsyncClient | None) -> AbstractAsyncContextManager[httpx2.AsyncClient]:

@@ -191,11 +191,12 @@ class LatestVisibleMessageSummary(_Open):
     created_at: str | None = None
 
 
-class ThreadGroup(_Open):
+class ThreadGroup(T3Model):
     """A thread group (`ThreadGroup`): threads sharing `id` form one group across machines.
 
     `id` is 1-64 characters of `[a-zA-Z0-9_-]` (a UUID works); `name` a short topic,
-    at most 80 characters. Groups need the server's Thread groups beta.
+    at most 80 characters. Groups need the server's Thread groups beta. Closed (unknown
+    fields are dropped), since it is sent back in commands.
     """
 
     id: str
@@ -211,7 +212,9 @@ class ThreadHandoff(_Open):
     or `failed` (`last_error`).
     """
 
-    state: Literal["pending", "departing", "departed", "failed"]
+    state: str
+    """`pending`, `departing`, `departed` or `failed` (a plain string, so a state a newer
+    server adds does not break the shell stream)."""
     handoff_id: str
     environment_id: str
     label: str
