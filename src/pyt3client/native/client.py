@@ -23,6 +23,8 @@ from pyt3client.models.auth import T3NativeCredentials
 from pyt3client.native.models import (
     HandoffOption,
     LinkedEnvironment,
+    PeerLink,
+    PeerLinkRemoved,
     ThreadHandoff,
     parse_shell_stream_item,
     parse_stream_item,
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
+    from pyt3client.models.auth import McpAccess
     from pyt3client.native.models import (
         ApprovalDecision,
         ShellStreamItem,
@@ -67,6 +70,10 @@ class _Dispatched(BaseModel):
 
 class _Links(BaseModel):
     links: list[LinkedEnvironment]
+
+
+class _PeerLinks(BaseModel):
+    links: list[PeerLink]
 
 
 class _HandoffOptions(BaseModel):
@@ -385,6 +392,58 @@ class T3NativeClient:
         """
         result = await self.socket.call("peerLinks.names", {})
         return _parse(_Links, result, "peerLinks.names").links
+
+    async def list_links(self) -> list[PeerLink]:
+        """The links with addresses, access and health (`peerLinks.list`; needs `access:read`)."""
+        result = await self.socket.call("peerLinks.list", {})
+        return _parse(_PeerLinks, result, "peerLinks.list").links
+
+    async def link_environment(
+        self,
+        url: str,
+        pairing_code: str,
+        *,
+        access: McpAccess = "approval-required",
+        alternate_urls: Sequence[str] | None = None,
+        expected_environment_id: str | None = None,
+        expected_label: str | None = None,
+    ) -> PeerLink:
+        """Link this environment to another machine, so threads can move and run there.
+
+        Calls `peerLinks.link`: this environment signs in to the peer's `/mcp` with a
+        pairing code made there (`t3 auth pairing create` or its Sharing & access
+        settings). The peer enforces `access`. Needs the Linked environments beta on
+        this environment.
+
+        Args:
+            url: Where the peer answers: an https, Tailscale, LAN or loopback base URL.
+            pairing_code: The one-time pairing code from the peer.
+            access: The most the link may do there.
+            alternate_urls: More addresses of the same peer, tried after `url`.
+            expected_environment_id: Skip addresses that answer as another environment.
+            expected_label: What to call the peer while it cannot be reached.
+
+        Raises:
+            T3RpcError: `PeerLinkError` (`unreachable`, `pairing_rejected`, `self`, ...).
+        """
+        payload: dict[str, JsonValue] = {
+            "url": url,
+            "pairingCode": pairing_code,
+            "access": access,
+        }
+        if alternate_urls:
+            payload["alternateUrls"] = list(alternate_urls)
+        if expected_environment_id is not None:
+            payload["expectedEnvironmentId"] = expected_environment_id
+        if expected_label is not None:
+            payload["expectedLabel"] = expected_label
+        result = await self.socket.call("peerLinks.link", payload)
+        return _parse(PeerLink, result, "peerLinks.link")
+
+    async def unlink_environment(self, environment_id: str) -> PeerLinkRemoved:
+        """Remove the link to `environment_id` (`peerLinks.unlink`)."""
+        result = await self.socket.call("peerLinks.unlink", {"environmentId": environment_id})
+        return _parse(PeerLinkRemoved, result, "peerLinks.unlink")
 
     async def handoff_options(self, thread_id: str) -> list[HandoffOption]:
         """The machines `thread_id` can move to (`threadHandoff.options`).

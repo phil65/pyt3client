@@ -93,11 +93,11 @@ signs in once and then drives any environment it can reach, such as a homelab
 box over Tailscale or a VPS over T3 Connect.
 
 ```bash
-pip install "pyt3client[cli]"        # add [native] for live `watch` / `approve`
+pip install "pyt3client[cli]"        # add [native] for watch / approve / links / move
 
 # Auth & environments
 pyt3 login https://box.tailnet.ts.net:3773 PAIRING-CODE --name box
-pyt3 login-native https://box.tailnet.ts.net:3773 PAIRING-TOKEN   # for watch/approve
+pyt3 login-native https://box.tailnet.ts.net:3773 PAIRING-TOKEN   # watch/approve/move
 pyt3 envs
 
 # Everyday thread shortcuts
@@ -114,8 +114,15 @@ pyt3 pending <thread-id>                       # pending questions
 pyt3 answer <thread-id> <request-id> color=red
 pyt3 interrupt <thread-id>
 
+# Other machines (native)
+pyt3 link https://vps.example:3773 PAIRING-CODE --access auto   # link this env to another
+pyt3 links                                     # linked machines, access, health
+pyt3 move <thread-id>                          # where it can go
+pyt3 move <thread-id> vps --wait               # move it, with its code and edits
+pyt3 unlink <environment-id>
+
 # Subcommand groups & raw MCP escape hatch
-pyt3 thread   # configure, rename, regenerate-title, organize, queue, transfer
+pyt3 thread   # configure, rename, regenerate-title, organize, queue, transfer, group, force-stop
 pyt3 project  # list, show, create, update, delete, clone, worktrees
 pyt3 env      # info (version & host pressure), prefs, theme
 pyt3 mcp      # list, set, remove (agent MCP servers)
@@ -140,6 +147,31 @@ waits for an answer or approval, and 3 when `--timeout` ran out.
 Tokens are saved in `$XDG_CONFIG_HOME/pyt3client/credentials.json` (mode 0600).
 `pyt3 envs` lists them without the tokens. `pyt3 logout` revokes the MCP token on
 the server (when supported and reachable) and forgets the saved sign-in.
+
+## Other machines
+
+An environment can link to your other machines (Settings -> Labs -> Linked
+environments). Over a link, most tools act on the other machine when given its
+`environmentId` (`t3_thread_launch`, `t3_thread_send`, `t3_project_clone`, ...);
+`t3_environment_read` there reports its load, and `t3_environment_links` lists the
+links. Linking itself and moving a thread go through the native surface:
+
+```python
+from pyt3client.native import T3NativeClient, sign_in_native
+
+credentials = await sign_in_native("http://127.0.0.1:3773", "PAIRING-TOKEN")
+async with T3NativeClient.from_credentials(credentials) as t3:
+    # A pairing code made on the other machine (`t3 auth pairing create` there).
+    vps = await t3.link_environment("https://vps.example:3773", "CODE", access="auto")
+    options = await t3.handoff_options(thread_id)  # each says why not, or which project
+    handoff = await t3.start_handoff(thread_id, vps.environment_id)
+    # handoff.state: pending -> departing -> departed (handoff.thread_id is the
+    # thread there) or failed; follow it in `subscribe_shell()` (ThreadShell.handoff).
+```
+
+A move takes the conversation plus unpushed commits, uncommitted edits and new
+files (not ignored files such as `.env`; at most 50 MB). The thread continues there
+in a new worktree, and the copy here turns read-only. The thread has to be idle.
 
 ## Access levels
 

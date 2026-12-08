@@ -14,7 +14,8 @@ from pyt3client.cli import app
 import pyt3client.native as native_module
 from pyt3client.native import (
     HandoffOption,
-    LinkedEnvironment,
+    PeerLink,
+    PeerLinkRemoved,
     ThreadHandoff,
     parse_shell_stream_item,
 )
@@ -43,6 +44,14 @@ OPTIONS = [
 ]
 
 
+LINK = {
+    "environmentId": "env-vps",
+    "label": "VPS",
+    "urls": ["https://vps.example"],
+    "access": "auto",
+    "linkedAt": "2026-12-08T00:00:00Z",
+    "expiresAt": "2027-01-07T00:00:00Z",
+}
 PENDING = {"state": "pending", "handoffId": "h1", "environmentId": "env-vps", "label": "VPS"}
 
 
@@ -67,7 +76,7 @@ DEPARTED_STREAM = [
 
 
 class FakeNativeClient:
-    started: ClassVar[list[tuple[str, str, str | None]]] = []
+    started: ClassVar[list[tuple[str, str, str | None]]] = []  # moves and links
     shell: ClassVar[list[dict[str, Any]]] = []
     options: ClassVar[list[dict[str, Any]]] = []
 
@@ -82,8 +91,15 @@ class FakeNativeClient:
     async def __aexit__(self, *_: object) -> None:
         pass
 
-    async def linked_environments(self) -> list[LinkedEnvironment]:
-        return [LinkedEnvironment(environment_id="env-vps", label="VPS")]
+    async def list_links(self) -> list[PeerLink]:
+        return [PeerLink.model_validate({**LINK, "status": "reachable"})]
+
+    async def link_environment(self, url: str, pairing_code: str, *, access: str) -> PeerLink:
+        self.started.append(("link", url, f"{pairing_code}/{access}"))
+        return PeerLink.model_validate(LINK)
+
+    async def unlink_environment(self, environment_id: str) -> PeerLinkRemoved:
+        return PeerLinkRemoved(removed=environment_id == "env-vps", ended_there=True)
 
     async def handoff_options(self, thread_id: str) -> list[HandoffOption]:
         assert thread_id == "t1"
@@ -125,7 +141,16 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> type[FakeNativeCl
 def test_links_lists_linked_environments(native: type[FakeNativeClient]) -> None:
     result = CliRunner().invoke(app, ["links"])
     assert result.exit_code == 0, result.output
-    assert result.output == "env-vps\tVPS\n"
+    assert result.output == "env-vps\tVPS\treachable\tauto\thttps://vps.example\n"
+
+
+def test_link_and_unlink(native: type[FakeNativeClient]) -> None:
+    linked = CliRunner().invoke(app, ["link", "https://vps.example", "CODE", "--access", "auto"])
+    assert linked.exit_code == 0, linked.output
+    assert linked.output == "Linked VPS (env-vps), auto.\n"
+    assert native.started == [("link", "https://vps.example", "CODE/auto")]
+    assert CliRunner().invoke(app, ["unlink", "env-vps"]).output == "Unlinked env-vps.\n"
+    assert CliRunner().invoke(app, ["unlink", "env-x"]).output == "No link to env-x.\n"
 
 
 def test_move_without_machine_lists_choices(native: type[FakeNativeClient]) -> None:
@@ -168,7 +193,7 @@ def test_move_refuses_unavailable_or_unprojected_machines(
 
 def test_json_output_is_only_json(native: type[FakeNativeClient]) -> None:
     links = CliRunner().invoke(app, ["links", "--json"])
-    assert json.loads(links.output) == [{"environmentId": "env-vps", "label": "VPS"}]
+    assert json.loads(links.output)[0]["urls"] == ["https://vps.example"]
     listed = CliRunner().invoke(app, ["move", "t1", "--json"])
     assert [o["environmentId"] for o in json.loads(listed.output)] == [
         "env-vps",

@@ -21,7 +21,7 @@ code is TypeScript built on Effect.
 | `src/pyt3client/tool.py` | `ToolSpec[In, Out]` and `JsonOutput`. |
 | `src/pyt3client/cli/` | `pyt3` CLI (typer, `cli` extra; never imported by the library), split by domain (`_common`, `app`, `auth`, `threads`, `projects`, `env`, `automation`, `forge`, `tools`). Tests inject a transport via `Runtime` as `obj=`. |
 | `src/pyt3client/credentials.py` | Saved sign-ins (`pyt3 login`): `load()`, `select()`, `save()`, `is_expired()`; native ones (`pyt3 login-native`) in `load_native()` / `save_native()` under the same aliases. No typer, so library users such as agentpool can read them. |
-| `src/pyt3client/native/` | Native WebSocket RPC (`native` extra): `sign_in_native()`, `websocket_url()`, `RpcSocket` (Effect RPC framing), `T3NativeClient` (`subscribe_thread`, `dispatch`, `respond_to_request`), hand-written stream models. |
+| `src/pyt3client/native/` | Native WebSocket RPC (`native` extra): `sign_in_native()`, `websocket_url()`, `RpcSocket` (Effect RPC framing), `T3NativeClient` (`subscribe_thread` / `subscribe_shell`, `dispatch`, `respond_to_request`, links: `link_environment` / `list_links` / `unlink_environment`, moves: `handoff_options` / `start_handoff` / `cancel_handoff` / `adopt_handoff`, `set_thread_group`), hand-written models. |
 | `src/pyt3client/models/tools.py` | **Generated.** Input/output models + one `ToolSpec` constant per tool. Do not edit. |
 | `src/pyt3client/models/{auth,environment}.py` | Hand-written mirrors of upstream contracts. |
 | `schemas/mcp_tools.json` | Snapshot of a real server's `tools/list` (input + output JSON Schemas). |
@@ -153,6 +153,26 @@ a 404 means re-initialize. A request with an `Origin` header gets 403
   `t3_thread_wait` instead.
 - A thread a client starts or steers can never run above the client's approved
   level, or above its `t3-mode-limit`.
+- Linking and moving are thread-only over `/mcp`: `t3_environment_link` answers
+  `thread_credential_required`, `t3_thread_handoff` answers `invalid_request` ("Only
+  an agent running in a T3 thread can ask to move it"; it only proposes a move to
+  the user). `t3_environment_links`, `t3_environment_unlink`, `t3_thread_group`
+  and `t3_thread_force_stop` work for outside clients. Clients link and move over
+  native RPC (`peerLinks.link`, `threadHandoff.*`).
+
+### Linked environments and moves (found live, 2026-12-08, 0.1.16-nightly.5927)
+
+Two isolated servers (A on 39731, B on 39732, Linked environments on in both),
+B with a project whose git remote matches A's:
+
+- `peerLinks.link` with a pairing code from B (`t3 auth pairing create` there)
+  returns the `PeerLink`; `peerLinks.list` shows it `reachable`.
+- `threadHandoff.options` for a thread on A lists B with B's matching project
+  (repository identity from the git remote) as `projectId`.
+- `threadHandoff.start` on an idle thread returned `departed` at once, with
+  `threadId: thread:import:<hex>` on B. The thread's group moved with it. The copy
+  on A stays listed (read-only), so the shell keeps `handoff` on it; a
+  `thread.removed` shell item only means archived or deleted.
 
 ## Generated models: how and why
 
@@ -181,3 +201,19 @@ in `scripts/generate_models.py`:
 To bump to a newer T3 Code: start an isolated server on the new version, run
 `fetch`, review the diff of `schemas/mcp_tools.json` and `models/tools.py`, then run
 the tests and the integration tests.
+
+**Switch the betas on before `fetch`**: tools behind Labs settings are only
+advertised while they are on (`McpSchema.EnabledWhen` in
+`apps/server/src/mcp/McpInvocationContext.ts`). Before the first start, write
+`<base-dir>/userdata/settings.json`:
+
+```json
+{"linkedEnvironmentsEnabled": true, "threadGroupsEnabled": true,
+ "workflowsEnabled": true, "guestSharingEnabled": true, "reviewGuidesEnabled": true,
+ "agentFeedback": {"mode": "on-request"}}
+```
+
+Without it the snapshot misses `t3_environment_link(s)`, `t3_environment_unlink`,
+`t3_thread_handoff`, `t3_thread_group` and `t3_feedback`. Sign in with
+`access="full-access"` and give the project folder a GitHub remote, or the forge
+tools are left out too.

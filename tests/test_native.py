@@ -397,6 +397,17 @@ async def test_client_moves_threads_and_sets_groups() -> None:
         "threadHandoff.cancel": {},
         "threadHandoff.adopt": {},
         "orchestration.dispatchCommand": {"sequence": 21},
+        "peerLinks.link": {
+            "environmentId": "env-vps",
+            "label": "VPS",
+            "urls": ["https://vps.example"],
+            "access": "auto",
+            "linkedAt": "2026-12-08T00:00:00Z",
+            "expiresAt": "2027-01-07T00:00:00Z",
+            "lastReachedAt": None,
+            "lastError": None,
+        },
+        "peerLinks.unlink": {"removed": True, "endedThere": True},
     }
 
     async def script(connection: ServerConnection, receive: Any) -> None:
@@ -424,6 +435,10 @@ async def test_client_moves_threads_and_sets_groups() -> None:
             await t3.adopt_handoff("t1")
             seq_join = await t3.set_thread_group("t1", group, expected_group=None)
             seq_leave = await t3.set_thread_group("t1", None)
+            linked = await t3.link_environment(
+                "https://vps.example", "CODE", access="auto", expected_label="VPS"
+            )
+            removed = await t3.unlink_environment("env-vps")
 
     assert links == [LinkedEnvironment(environment_id="env-vps", label="VPS")]
     (option,) = options
@@ -432,6 +447,12 @@ async def test_client_moves_threads_and_sets_groups() -> None:
     assert option.project_choices[0].workspace_root == "/srv/app"
     assert (handoff.state, handoff.handoff_id, handoff.project_id) == ("pending", "h1", "p9")
     assert (seq_join, seq_leave) == (21, 21)
+    assert (linked.environment_id, linked.urls, linked.status) == (
+        "env-vps",
+        ["https://vps.example"],
+        None,
+    )
+    assert removed.removed
 
     requests = [(f["tag"], f["payload"]) for f in state.received if f["_tag"] == "Request"]
     sent = [
@@ -456,6 +477,16 @@ async def test_client_moves_threads_and_sets_groups() -> None:
             "orchestration.dispatchCommand",
             {"type": "thread.group.set", "threadId": "t1", "group": None},
         ),
+        (
+            "peerLinks.link",
+            {
+                "url": "https://vps.example",
+                "pairingCode": "CODE",
+                "access": "auto",
+                "expectedLabel": "VPS",
+            },
+        ),
+        ("peerLinks.unlink", {"environmentId": "env-vps"}),
     ]
 
     shell = ThreadShell.model_validate({

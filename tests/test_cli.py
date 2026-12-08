@@ -513,6 +513,43 @@ def test_thread_management_subcommands(logged_in: Path, server: FakeMcpServer) -
     )
 
 
+def test_thread_group_force_stop_and_queue_reorder(logged_in: Path, server: FakeMcpServer) -> None:
+    server.tools["t3_thread_group"] = lambda _args: tool_result({"sequence": 4})
+    server.tools["t3_thread_force_stop"] = lambda _args: tool_result({
+        "outcome": "shared",
+        "sharedWithThreadIds": ["t9"],
+    })
+    server.tools["t3_queue"] = lambda _args: tool_result({"ok": True}, structured=False)
+
+    grouped = invoke(server, "thread", "group", "t1", "--name", "release", "--id", "g-1")
+    assert grouped.exit_code == 0, grouped.output
+    assert server.calls[-1] == (
+        "t3_thread_group",
+        {"threadId": "t1", "action": "group", "group": {"id": "g-1", "name": "release"}},
+    )
+    fresh = invoke(server, "thread", "group", "t1", "--name", "new")
+    assert fresh.exit_code == 0, fresh.output
+    assert server.calls[-1][1]["group"]["id"]  # a new UUID
+    ungrouped = invoke(server, "thread", "group", "t1", "--ungroup")
+    assert ungrouped.exit_code == 0, ungrouped.output
+    assert server.calls[-1] == ("t3_thread_group", {"threadId": "t1", "action": "ungroup"})
+    both = invoke(server, "thread", "group", "t1", "--ungroup", "--name", "x")
+    assert both.exit_code == 1
+    assert "--ungroup" in both.output
+
+    stopped = invoke(server, "thread", "force-stop", "t1", "r1")
+    assert stopped.exit_code == 0, stopped.output
+    assert stopped.stdout == "shared (process shared with t9)\n"
+    assert server.calls[-1] == ("t3_thread_force_stop", {"threadId": "t1", "runId": "r1"})
+
+    to_end = invoke(server, "thread", "queue", "t1", "reorder", "--run", "q1")
+    assert to_end.exit_code == 0, to_end.output
+    assert server.calls[-1] == (
+        "t3_queue",
+        {"threadId": "t1", "action": "reorder", "queuedRunId": "q1", "beforeRunId": None},
+    )
+
+
 def test_project_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
     server.tools["t3_project_read"] = lambda args: tool_result(project(args["projectId"], "/srv/a"))
     server.tools["t3_project_create"] = lambda args: tool_result(

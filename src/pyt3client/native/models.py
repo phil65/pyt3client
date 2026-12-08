@@ -257,6 +257,34 @@ class LinkedEnvironment(_Open):
     label: str
 
 
+class PeerLink(_Open):
+    """A link to another environment (`PeerLink`, `PeerLinkSummary` with `status`).
+
+    This environment signed in to the peer's `/mcp` with a pairing code from the
+    peer; the peer enforces `access` and can revoke the link from its own side.
+    """
+
+    environment_id: str
+    label: str
+    urls: list[str]
+    """Addresses the peer was linked at, tried in order."""
+    access: str
+    linked_at: str
+    expires_at: str
+    last_reached_at: str | None = None
+    last_error: str | None = None
+    status: str | None = None
+    """From `peerLinks.list`: `reachable`, `unreachable` or `expired`."""
+
+
+class PeerLinkRemoved(_Open):
+    """What `peerLinks.unlink` did (`PeerLinkRemoveResult`)."""
+
+    removed: bool
+    ended_there: bool | None = None
+    """Whether the peer ended the link's session too (older peers never do)."""
+
+
 class ThreadShell(_Open):
     """A thread row in the workspace shell (`OrchestrationV2ThreadShell`)."""
 

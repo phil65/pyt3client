@@ -4,6 +4,7 @@ import asyncio
 from contextlib import aclosing
 import json
 from typing import TYPE_CHECKING, Annotated, Literal
+from uuid import uuid4
 
 import typer
 
@@ -32,6 +33,8 @@ from pyt3client.models.tools import (
     PENDING_REQUEST,
     QUEUE,
     THREAD_CONFIGURE,
+    THREAD_FORCE_STOP,
+    THREAD_GROUP,
     THREAD_INTERRUPT,
     THREAD_LAUNCH,
     THREAD_LIST,
@@ -40,9 +43,12 @@ from pyt3client.models.tools import (
     THREAD_SEND,
     THREAD_TRANSFER,
     THREAD_UPDATE,
+    Group,
     PendingRequestInput,
     QueueInput,
     ThreadConfigureInput,
+    ThreadForceStopInput,
+    ThreadGroupInput,
     ThreadInterruptInput,
     ThreadLaunchInput,
     ThreadListInput,
@@ -59,7 +65,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from pyt3client.client import T3Client
-    from pyt3client.models.auth import InteractionMode, RuntimeMode
+    from pyt3client.models.auth import InteractionMode, McpAccess, RuntimeMode
     from pyt3client.native import T3NativeClient
     from pyt3client.native.models import ApprovalDecision, HandoffOption, ThreadHandoff
 
@@ -236,7 +242,8 @@ def thread_queue(
     ] = None,
     text: Annotated[str | None, typer.Option(help="Replacement message text (for `edit`).")] = None,
     before_run: Annotated[
-        str | None, typer.Option("--before", help="Place before this run id (for `reorder`).")
+        str | None,
+        typer.Option("--before", help="Place before this run id (`reorder`; omit: to the end)."),
     ] = None,
     limit: Annotated[int | None, typer.Option(min=1, max=100)] = None,
     as_json: JsonFlag = False,
@@ -249,8 +256,8 @@ def thread_queue(
             params.queued_run_id = queued_run
         if text is not None:
             params.text = text
-        if before_run is not None:
-            params.before_run_id = before_run
+        if before_run is not None or action == "reorder":
+            params.before_run_id = before_run  # null moves it to the end
         if limit is not None:
             params.limit = limit
         result = await t3.call(QUEUE, params)
@@ -287,6 +294,71 @@ def thread_transfer(
             params.title = title
         result = await t3.call(THREAD_TRANSFER, params)
         echo_json(result if as_json else result.root)
+        return EXIT_OK
+
+    run_mcp(ctx, go)
+
+
+@thread_app.command("group")
+def thread_group(
+    ctx: typer.Context,
+    thread: Annotated[str, typer.Argument(help="Thread id.")],
+    name: Annotated[
+        str | None, typer.Option(help="Group name; a new group unless --id names one.")
+    ] = None,
+    group_id: Annotated[
+        str | None,
+        typer.Option("--id", help="Join this group id (as `pyt3 threads --json` shows it)."),
+    ] = None,
+    ungroup: Annotated[bool, typer.Option("--ungroup", help="Take it out of its group.")] = False,
+    as_json: JsonFlag = False,
+) -> None:
+    """Put a thread in a group (threads sharing a group id stay together across machines).
+
+    Needs the Thread groups beta on the server. A thread in another group needs
+    `--ungroup` first.
+    """
+    if ungroup == (name is not None or group_id is not None):
+        fail("pass --name (and optionally --id) to group, or --ungroup")
+    if not ungroup and name is None:
+        fail("a group needs --name")
+
+    async def go(t3: T3Client) -> int:
+        if name is None:
+            params = ThreadGroupInput(thread_id=thread, action="ungroup")
+        else:
+            group = Group(id=group_id or str(uuid4()), name=name)
+            params = ThreadGroupInput(thread_id=thread, action="group", group=group)
+        result = await t3.call(THREAD_GROUP, params)
+        if as_json:
+            echo_json(result)
+        elif params.group is not None:
+            typer.echo(f"Grouped {thread} in {params.group.name} ({params.group.id}).")
+        else:
+            typer.echo(f"Ungrouped {thread}.")
+        return EXIT_OK
+
+    run_mcp(ctx, go)
+
+
+@thread_app.command("force-stop")
+def thread_force_stop(
+    ctx: typer.Context,
+    thread: Annotated[str, typer.Argument(help="Thread id.")],
+    run: Annotated[str, typer.Argument(help="The run that ignored `pyt3 interrupt`.")],
+    as_json: JsonFlag = False,
+) -> None:
+    """Force stop a run that ignores Stop; this can kill the thread's agent process."""
+
+    async def go(t3: T3Client) -> int:
+        result = await t3.call(
+            THREAD_FORCE_STOP, ThreadForceStopInput(thread_id=thread, run_id=run)
+        )
+        if as_json:
+            echo_json(result)
+        else:
+            shared = ", ".join(result.shared_with_thread_ids)
+            typer.echo(f"{result.outcome}" + (f" (process shared with {shared})" if shared else ""))
         return EXIT_OK
 
     run_mcp(ctx, go)
@@ -762,24 +834,74 @@ def register(app: typer.Typer) -> None:
 
         run_native(ctx, go)
 
-    @app.command(rich_help_panel="Live Native RPC")
+    @app.command(rich_help_panel="Machines (Native RPC)")
     def links(ctx: typer.Context, as_json: JsonFlag = False) -> None:
-        """List the linked environments (your other machines) over native RPC (`login-native`)."""
+        """List the linked environments (your other machines) with access and health."""
 
         async def go(t3: T3NativeClient) -> int:
-            linked = await t3.linked_environments()
+            linked = await t3.list_links()
             if as_json:
                 echo_json([dump_model(link) for link in linked])
             elif not linked:
-                typer.echo("No linked environments (Settings -> Labs -> Linked environments).")
+                typer.echo("No linked environments (link one with `pyt3 link <url> <code>`).")
             else:
                 for link in linked:
-                    typer.echo(f"{link.environment_id}\t{link.label}")
+                    line = f"{link.environment_id}\t{link.label}\t{link.status}\t{link.access}"
+                    typer.echo(f"{line}\t{' '.join(link.urls)}")
             return EXIT_OK
 
         run_native(ctx, go)
 
-    @app.command(rich_help_panel="Live Native RPC")
+    @app.command(rich_help_panel="Machines (Native RPC)")
+    def link(
+        ctx: typer.Context,
+        url: Annotated[str, typer.Argument(help="The other machine's T3 URL (https, LAN, ...).")],
+        pairing_code: Annotated[
+            str, typer.Argument(help="A pairing code made there (`t3 auth pairing create`).")
+        ],
+        access: Annotated[
+            Literal["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"],
+            typer.Option(help="The most this environment may do there."),
+        ] = "approval-required",
+        as_json: JsonFlag = False,
+    ) -> None:
+        """Link this environment to another machine, so threads can run and move there.
+
+        Needs Settings -> Labs -> Linked environments on this environment.
+        """
+
+        async def go(t3: T3NativeClient) -> int:
+            level: McpAccess = access
+            linked = await t3.link_environment(url, pairing_code, access=level)
+            if as_json:
+                echo_json(dump_model(linked))
+            else:
+                typer.echo(f"Linked {linked.label} ({linked.environment_id}), {linked.access}.")
+            return EXIT_OK
+
+        run_native(ctx, go)
+
+    @app.command(rich_help_panel="Machines (Native RPC)")
+    def unlink(
+        ctx: typer.Context,
+        environment: Annotated[str, typer.Argument(help="Environment id (from `pyt3 links`).")],
+        as_json: JsonFlag = False,
+    ) -> None:
+        """Remove the link to another machine."""
+
+        async def go(t3: T3NativeClient) -> int:
+            result = await t3.unlink_environment(environment)
+            if as_json:
+                echo_json(dump_model(result))
+            elif result.removed:
+                typer.echo(f"Unlinked {environment}.")
+            else:
+                typer.echo(f"No link to {environment}.")
+            return EXIT_OK
+
+        run_native(ctx, go)
+
+    @app.command(rich_help_panel="Machines (Native RPC)")
     def move(
         ctx: typer.Context,
         thread: Annotated[str, typer.Argument(help="Thread id; it has to be idle.")],
