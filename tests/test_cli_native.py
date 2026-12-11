@@ -19,6 +19,7 @@ from pyt3client.native import (
     PeerLinkRemoved,
     ThreadHandoff,
     parse_shell_stream_item,
+    parse_stream_item,
 )
 
 from .conftest import BASE_URL
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
     from pathlib import Path
 
-    from pyt3client.native import ShellStreamItem
+    from pyt3client.native import ShellStreamItem, ThreadStreamItem
 
 
 OPTIONS = [
@@ -79,6 +80,7 @@ DEPARTED_STREAM = [
 class FakeNativeClient:
     started: ClassVar[list[tuple[str, str, str | None]]] = []  # moves and links
     shell: ClassVar[list[dict[str, Any]]] = []
+    thread: ClassVar[list[dict[str, Any]]] = []
     options: ClassVar[list[dict[str, Any]]] = []
     names_only: ClassVar[bool] = False
 
@@ -121,6 +123,13 @@ class FakeNativeClient:
         return ThreadHandoff(
             state="pending", handoff_id="h1", environment_id=environment_id, label="VPS"
         )
+
+    async def subscribe_thread(
+        self, thread_id: str, *, after_sequence: int | None = None
+    ) -> AsyncGenerator[ThreadStreamItem]:
+        assert thread_id == "t1"
+        for value in self.thread:
+            yield parse_stream_item(value)
 
     async def subscribe_shell(self) -> AsyncGenerator[ShellStreamItem]:
         for value in self.shell:
@@ -265,3 +274,31 @@ def test_move_wait_ignores_an_older_handoff_and_times_out(native: type[FakeNativ
     result = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait", "--timeout", "0.2"])
     assert result.exit_code == 3
     assert "Move to VPS pending (handoff h1)." in result.output
+
+
+def _assistant(text: str, *, streaming: bool) -> dict[str, Any]:
+    item = {
+        "id": "turn-item:a",
+        "threadId": "t1",
+        "runId": "r1",
+        "type": "assistant_message",
+        "status": "running" if streaming else "completed",
+        "text": text,
+        "streaming": streaming,
+    }
+    return {"kind": "event", "sequence": 1, "event": {"type": "turn-item.updated", "payload": item}}
+
+
+def test_watch_prints_each_message_once_and_ends_its_line(native: type[FakeNativeClient]) -> None:
+    """An empty first text repeated the role; a final update without new text kept the line."""
+    run = {"id": "r1", "threadId": "t1", "status": "completed"}
+    native.thread = [
+        _assistant("", streaming=True),
+        _assistant("Hel", streaming=True),
+        _assistant("Hello", streaming=True),
+        _assistant("Hello", streaming=False),
+        {"kind": "event", "sequence": 2, "event": {"type": "run.updated", "payload": run}},
+    ]
+    result = CliRunner().invoke(app, ["watch", "t1"])
+    assert result.exit_code == 0, result.output
+    assert result.output == "[assistant] Hello\n[run r1] completed\n"

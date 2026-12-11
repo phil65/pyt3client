@@ -75,6 +75,7 @@ if TYPE_CHECKING:
         HandoffOption,
         LinkedEnvironment,
         ThreadHandoff,
+        TurnItem,
     )
 
 
@@ -777,7 +778,8 @@ def register(app: typer.Typer) -> None:
         from pyt3client.native.models import ThreadEvent, ThreadSnapshot
 
         async def go(t3: T3NativeClient) -> int:
-            seen_lengths: dict[str, int] = {}
+            printed: dict[str, int] = {}  # turn item id -> length of the text printed
+            ended: set[str] = set()  # items whose line is complete
             async for item in t3.subscribe_thread(thread, after_sequence=after_sequence):
                 if as_json:
                     typer.echo(json.dumps(dump_model(item), ensure_ascii=False))
@@ -794,14 +796,7 @@ def register(app: typer.Typer) -> None:
                             f" kind={turn_item.request_kind} {turn_item.prompt or ''}"
                         )
                     elif turn_item.text is not None:
-                        prev = seen_lengths.get(turn_item.id, 0)
-                        delta = turn_item.text[prev:]
-                        seen_lengths[turn_item.id] = len(turn_item.text)
-                        if prev == 0:
-                            role = turn_item.type.removesuffix("_message")
-                            typer.echo(f"[{role}] {delta}", nl=not turn_item.streaming)
-                        elif delta:
-                            typer.echo(delta, nl=not turn_item.streaming)
+                        _echo_streamed_text(turn_item, printed, ended)
                     else:
                         typer.echo(f"[{turn_item.type} {turn_item.status}] {turn_item.title or ''}")
                 elif run := item.event.run():
@@ -1000,6 +995,24 @@ def register(app: typer.Typer) -> None:
             return EXIT_OK
 
         run_native(ctx, go)
+
+
+def _echo_streamed_text(item: TurnItem, printed: dict[str, int], ended: set[str]) -> None:
+    """Print what is new in a message's text: its role first, a newline once it is complete.
+
+    `printed` and `ended` keep, per item, the length printed and whether its line ended.
+    """
+    if item.id in ended or item.text is None:
+        return
+    if item.id not in printed:
+        typer.echo(f"[{item.type.removesuffix('_message')}] ", nl=False)
+    delta = item.text[printed.get(item.id, 0) :]
+    printed[item.id] = len(item.text)
+    if not item.streaming:
+        ended.add(item.id)
+        typer.echo(delta)
+    elif delta:
+        typer.echo(delta, nl=False)
 
 
 def _dump_handoff(handoff: ThreadHandoff) -> dict[str, JsonValue]:
