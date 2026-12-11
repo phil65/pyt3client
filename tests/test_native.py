@@ -172,6 +172,30 @@ async def test_server_ping_is_answered_and_closing_fails_open_requests() -> None
             await socket.call("orchestration.getThreadProjection", {"threadId": "t1"})
 
 
+async def test_a_socket_closing_under_a_stream_raises_rpc_error_after_its_items() -> None:
+    """The ack of a chunk that came just before the close raised websockets' own error."""
+
+    async def script(connection: ServerConnection, receive: Any) -> None:
+        request = await receive()
+        rid = request["id"]
+        await connection.send(frame(_tag="Chunk", requestId=rid, values=[SNAPSHOT]))
+        await receive()  # The ack
+        await connection.send(frame(_tag="Chunk", requestId=rid, values=[ITEM_EVENT]))
+        await connection.close()
+
+    values: list[object] = []
+
+    async def consume(socket: RpcSocket) -> None:
+        async for value in socket.stream("orchestration.subscribeThread", {"threadId": "t1"}):
+            values.append(value)
+            await asyncio.sleep(0.3)  # The second chunk and the close arrive meanwhile
+
+    async with rpc_server(script) as (url, _), RpcSocket.connect(url) as socket:
+        with pytest.raises(T3RpcError, match="closed"):
+            await consume(socket)
+    assert values == [SNAPSHOT, ITEM_EVENT]
+
+
 def _auth_transport(
     seen: list[httpx2.Request], *, ticket_status: int = 200
 ) -> httpx2.MockTransport:

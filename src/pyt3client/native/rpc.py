@@ -216,7 +216,9 @@ class RpcSocket:
             while True:
                 match await queue.get():
                     case _Chunk(values=values):
-                        await self._send({"_tag": "Ack", "requestId": request_id})
+                        # A closed socket ends the stream after these items (`_Closed`).
+                        with suppress(T3RpcError):
+                            await self._send({"_tag": "Ack", "requestId": request_id})
                         for value in values:
                             yield value
                     case _Exit(exit=_ExitSuccess()):
@@ -255,7 +257,17 @@ class RpcSocket:
         await self._send(frame)
 
     async def _send(self, frame: Mapping[str, JsonValue]) -> None:
-        await self._connection.send(json.dumps(frame))
+        """Send a frame.
+
+        Raises:
+            T3RpcError: The socket is closed (the reader may not have noticed yet).
+        """
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            await self._connection.send(json.dumps(frame))
+        except ConnectionClosed as closed:
+            raise T3RpcError("socket", f"the connection closed: {closed}") from closed
 
     async def _read(self) -> None:
         from websockets.exceptions import ConnectionClosed
