@@ -490,15 +490,25 @@ class T3NativeClient:
         result = await self.socket.call("threadHandoff.start", payload)
         return _parse(ThreadHandoff, result, "threadHandoff.start")
 
-    async def cancel_handoff(self, thread_id: str, *, turn_item_id: str | None = None) -> None:
-        """Cancel a move still waiting on its turn, or decline the agent's request.
+    async def cancel_handoff(
+        self,
+        thread_id: str,
+        *,
+        turn_item_id: str | None = None,
+        handoff_id: str | None = None,
+    ) -> None:
+        """Cancel a move still waiting on its turn, clear a failed one, or decline a request.
 
         Calls `threadHandoff.cancel`; with `turn_item_id` it declines that
-        `handoff_request`.
+        `handoff_request`. With `handoff_id` (`ThreadHandoff.handoff_id`) it only
+        ends that move, so a stale cancel can't end a newer one; servers before
+        0.1.16-nightly.6030 ignore it.
         """
         payload: dict[str, JsonValue] = {"threadId": thread_id}
         if turn_item_id is not None:
             payload["turnItemId"] = turn_item_id
+        if handoff_id is not None:
+            payload["handoffId"] = handoff_id
         await self.socket.call("threadHandoff.cancel", payload)
 
     async def adopt_handoff(self, thread_id: str) -> None:

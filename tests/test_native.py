@@ -432,6 +432,7 @@ async def test_client_moves_threads_and_sets_groups() -> None:
             options = await t3.handoff_options("t1")
             handoff = await t3.start_handoff("t1", "env-vps", project_id="p9")
             await t3.cancel_handoff("t1", turn_item_id="item-3")
+            await t3.cancel_handoff("t1", handoff_id="h1")
             await t3.adopt_handoff("t1")
             seq_join = await t3.set_thread_group("t1", group, expected_group=None)
             seq_leave = await t3.set_thread_group("t1", None)
@@ -463,6 +464,7 @@ async def test_client_moves_threads_and_sets_groups() -> None:
         ("threadHandoff.options", {"threadId": "t1"}),
         ("threadHandoff.start", {"threadId": "t1", "environmentId": "env-vps", "projectId": "p9"}),
         ("threadHandoff.cancel", {"threadId": "t1", "turnItemId": "item-3"}),
+        ("threadHandoff.cancel", {"threadId": "t1", "handoffId": "h1"}),
         ("threadHandoff.adopt", {"threadId": "t1"}),
         (
             "orchestration.dispatchCommand",
