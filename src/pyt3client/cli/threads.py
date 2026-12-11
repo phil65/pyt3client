@@ -889,7 +889,8 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Link this environment to another machine, so threads can run and move there.
 
-        Needs Settings -> Labs -> Linked environments on this environment.
+        Servers before T3 Code 0.1.16-nightly.6030 need Settings -> Labs -> Linked
+        environments on.
         """
 
         async def go(t3: T3NativeClient) -> int:

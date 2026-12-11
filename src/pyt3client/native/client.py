@@ -387,8 +387,8 @@ class T3NativeClient:
     async def linked_environments(self) -> list[LinkedEnvironment]:
         """The unexpired linked environments' ids and names (`peerLinks.names`).
 
-        Needs only thread read access; the server's Linked environments beta must be on
-        for links to exist.
+        Needs only thread read access. Links exist unless a managed policy turns them off
+        (before T3 Code 0.1.16-nightly.6030: while the Linked environments beta is on).
         """
         result = await self.socket.call("peerLinks.names", {})
         return _parse(_Links, result, "peerLinks.names").links
@@ -412,8 +412,8 @@ class T3NativeClient:
 
         Calls `peerLinks.link`: this environment signs in to the peer's `/mcp` with a
         pairing code made there (`t3 auth pairing create` or its Sharing & access
-        settings). The peer enforces `access`. Needs the Linked environments beta on
-        this environment.
+        settings). The peer enforces `access`. Refused while a managed policy turns links
+        off (before T3 Code 0.1.16-nightly.6030: unless the Linked environments beta is on).
 
         Args:
             url: Where the peer answers: an https, Tailscale, LAN or loopback base URL.

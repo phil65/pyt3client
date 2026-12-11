@@ -150,8 +150,8 @@ the server (when supported and reachable) and forgets the saved sign-in.
 
 ## Other machines
 
-An environment can link to your other machines (Settings -> Labs -> Linked
-environments). Over a link, most tools act on the other machine when given its
+An environment can link to your other machines (on servers before
+0.1.16-nightly.6030, turn on Settings -> Labs -> Linked environments first). Over a link, most tools act on the other machine when given its
 `environmentId` (`t3_thread_launch`, `t3_thread_send`, `t3_project_clone`, ...);
 `t3_environment_read` there reports its load, and `t3_environment_links` lists the
 links. Linking itself and moving a thread go through the native surface:
