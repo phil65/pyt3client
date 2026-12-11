@@ -33,6 +33,8 @@ class FakeMcpServer:
     requests: list[httpx2.Request] = field(default_factory=list)
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     drop_session_once: bool = False
+    tools_page_size: int | None = None
+    """Page `tools/list` with this many tools per page (`nextCursor`), as MCP allows."""
     """Answer the next session request with 404, as after a server restart."""
     _live_session: str | None = None
 
@@ -69,7 +71,14 @@ class FakeMcpServer:
                 return httpx2.Response(202)
             case "tools/list":
                 tools = [{"name": name, "inputSchema": {"type": "object"}} for name in self.tools]
-                return self._respond(body["id"], {"tools": tools})
+                if self.tools_page_size is None:
+                    return self._respond(body["id"], {"tools": tools})
+                start = int(body["params"].get("cursor", 0))
+                end = start + self.tools_page_size
+                page: dict[str, Any] = {"tools": tools[start:end]}
+                if end < len(tools):
+                    page["nextCursor"] = str(end)
+                return self._respond(body["id"], page)
             case "tools/call":
                 name = body["params"]["name"]
                 arguments = body["params"]["arguments"]

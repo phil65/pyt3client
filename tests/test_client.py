@@ -184,3 +184,39 @@ async def test_wait_for_thread_overall_timeout(
         result = await t3.wait_for_thread("t1", run_id="r1", timeout=0)
     assert result.timed_out
     assert len(fake_server.calls) == 1
+
+
+async def test_list_tools_follows_pagination(
+    fake_server: FakeMcpServer, http_client: httpx2.AsyncClient
+) -> None:
+    names = [f"t3_tool_{index}" for index in range(5)]
+    for name in names:
+        fake_server.tools[name] = lambda _args: tool_result({})
+    fake_server.tools_page_size = 2
+    async with make_client(http_client) as t3:
+        listed = await t3.list_tools()
+    assert [tool.name for tool in listed] == names
+
+
+async def test_refusal_without_failure_json_is_an_orchestration_error(
+    fake_server: FakeMcpServer, http_client: httpx2.AsyncClient
+) -> None:
+    fake_server.tools["t3_thread_list"] = lambda _args: {
+        "content": [{"type": "text", "text": "Something broke"}],
+        "isError": True,
+    }
+    async with make_client(http_client) as t3:
+        with pytest.raises(T3ToolError) as caught:
+            await t3.call_raw("t3_thread_list", {})
+    assert (caught.value.code, caught.value.message) == ("orchestration_error", "Something broke")
+
+
+async def test_plain_text_result_is_returned_unchanged(
+    fake_server: FakeMcpServer, http_client: httpx2.AsyncClient
+) -> None:
+    """A few tools answer prose rather than JSON."""
+    fake_server.tools["t3_html_render"] = lambda _args: {
+        "content": [{"type": "text", "text": "Rendered."}]
+    }
+    async with make_client(http_client) as t3:
+        assert await t3.call_raw("t3_html_render", {}) == "Rendered."
