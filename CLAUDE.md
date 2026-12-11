@@ -200,7 +200,11 @@ in `scripts/generate_models.py`:
 
 To bump to a newer T3 Code: start an isolated server on the new version, run
 `fetch`, review the diff of `schemas/mcp_tools.json` and `models/tools.py`, then run
-the tests and the integration tests.
+the tests and the integration tests. The installed `t3` stays untouched if you run
+the release's self-contained build instead: download
+`t3-<version>-linux-x64.tar.gz` and `SHA256SUMS` from the GitHub release
+`v<version>`, check the sum, unpack it to a scratch folder and run its `t3 serve`
+with a scratch `HOME` and `--base-dir`.
 
 **Switch the betas on before `fetch`**: tools behind Labs settings are only
 advertised while they are on (`McpSchema.EnabledWhen` in
@@ -208,12 +212,14 @@ advertised while they are on (`McpSchema.EnabledWhen` in
 `<base-dir>/userdata/settings.json`:
 
 ```json
-{"linkedEnvironmentsEnabled": true, "threadGroupsEnabled": true,
- "workflowsEnabled": true, "guestSharingEnabled": true, "reviewGuidesEnabled": true,
- "agentFeedback": {"mode": "on-request"}}
+{"threadGroupsEnabled": true, "workflowsEnabled": true, "guestSharingEnabled": true,
+ "reviewGuidesEnabled": true, "agentFeedback": {"mode": "on-request"}}
 ```
 
-Without it the snapshot misses `t3_environment_link(s)`, `t3_environment_unlink`,
-`t3_thread_handoff`, `t3_thread_group` and `t3_feedback`. Sign in with
+Without it the snapshot misses `t3_thread_group` and `t3_feedback`. Linked
+environments stopped being a Labs beta in 0.1.16-nightly.6030 (on unless a managed
+policy turns them off); servers before that also need `"linkedEnvironmentsEnabled":
+true`, or `t3_environment_link(s)`, `t3_environment_unlink` and `t3_thread_handoff`
+are missing. Sign in with
 `access="full-access"` and give the project folder a GitHub remote, or the forge
 tools are left out too.

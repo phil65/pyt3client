@@ -78,3 +78,37 @@ def test_model_selection_is_canonical() -> None:
     assert selection.instance_id == "codex"
     assert selection.options is not None
     assert [option.value for option in selection.options] == ["high", True]
+
+
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        (tools.ThreadLaunchInput, "model_selection"),
+        (tools.ThreadConfigureInput, "model_selection"),
+        (tools.ProjectCreateInput, "default_model_selection"),
+        (tools.ProjectUpdateInput, "default_model_selection"),
+    ],
+)
+def test_model_selection_fields_share_one_class(model: type[BaseModel], field: str) -> None:
+    """Both advertised forms (lenient, or canonical since 6030) map to ModelSelection."""
+    assert model.model_fields[field].annotation == tools.ModelSelection | None
+
+
+def test_scheduled_task_list_without_prompt() -> None:
+    """Since 0.1.16-nightly.6030 task lists omit `prompt` unless one task is asked for."""
+    listed = tools.ListScheduledTasksOutput.model_validate({
+        "tasks": [
+            {
+                "scheduledTaskId": "st-1",
+                "title": "Nightly",
+                "enabled": True,
+                "projectId": "p-1",
+                "boundThreadId": None,
+                "freshSession": True,
+                "schedule": {"type": "interval", "everyMs": 3_600_000},
+                "nextRunAt": None,
+                "lastRunStatus": "never",
+            }
+        ]
+    })
+    assert listed.tasks[0].prompt is None

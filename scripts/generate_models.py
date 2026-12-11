@@ -155,7 +155,13 @@ MODEL_SELECTION: dict[str, Any] = {
     },
     "required": ["instanceId", "model"],
 }
-_MODEL_SELECTION_KEYS = {"provider", "instanceId", "model", "options"}
+# Advertised forms: the lenient decode side (with `provider`), and since 0.1.16-nightly.6030
+# the canonical shape (`OrchestratorMcpModelSelection` in orchestratorMcp.ts), whose
+# `options` union the advertised schema flattens to a bare `object`.
+_MODEL_SELECTION_KEYS = (
+    {"provider", "instanceId", "model", "options"},
+    {"instanceId", "model", "options"},
+)
 # Forward-compatible literals the server advertises as `{}`. Typed as `str` so a
 # newer server's values still decode:
 FORWARD_COMPATIBLE_STRINGS: dict[str, str] = {
@@ -173,7 +179,7 @@ def patch_schema(node: Any) -> Any:
     if not isinstance(node, dict):
         return node
     properties = node.get("properties")
-    if isinstance(properties, dict) and set(properties) == _MODEL_SELECTION_KEYS:
+    if isinstance(properties, dict) and set(properties) in _MODEL_SELECTION_KEYS:
         return {"$ref": "#/$defs/ModelSelection"}
     patched = {key: patch_schema(value) for key, value in node.items()}
     if isinstance(properties, dict):

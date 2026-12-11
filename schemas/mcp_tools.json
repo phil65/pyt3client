@@ -1,7 +1,7 @@
 {
  "serverInfo": {
   "name": "T3 Code",
-  "version": "0.1.16-nightly.20261208.5927"
+  "version": "0.1.16-nightly.20261210.6030"
  },
  "tools": [
   {
@@ -904,7 +904,15 @@
          "type": "string"
         },
         "prompt": {
-         "type": "string"
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "description": "Lists omit it unless `scheduledTaskId` is given."
         },
         "enabled": {
          "type": "boolean"
@@ -1265,7 +1273,6 @@
        "required": [
         "scheduledTaskId",
         "title",
-        "prompt",
         "enabled",
         "projectId",
         "boundThreadId",
@@ -4132,7 +4139,15 @@
       "type": "string"
      },
      "prompt": {
-      "type": "string"
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Lists omit it unless `scheduledTaskId` is given."
      },
      "enabled": {
       "type": "boolean"
@@ -4493,7 +4508,6 @@
     "required": [
      "scheduledTaskId",
      "title",
-     "prompt",
      "enabled",
      "projectId",
      "boundThreadId",
@@ -5915,14 +5929,18 @@
      "defaultModelSelection": {
       "type": "object",
       "properties": {
-       "provider": {},
-       "instanceId": {},
-       "model": {},
+       "instanceId": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
        "options": {
         "type": "object"
        }
       },
       "required": [
+       "instanceId",
        "model"
       ]
      },
@@ -8279,14 +8297,18 @@
      "defaultModelSelection": {
       "type": "object",
       "properties": {
-       "provider": {},
-       "instanceId": {},
-       "model": {},
+       "instanceId": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
        "options": {
         "type": "object"
        }
       },
       "required": [
+       "instanceId",
        "model"
       ]
      },
@@ -9335,14 +9357,18 @@
      "modelSelection": {
       "type": "object",
       "properties": {
-       "provider": {},
-       "instanceId": {},
-       "model": {},
+       "instanceId": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
        "options": {
         "type": "object"
        }
       },
       "required": [
+       "instanceId",
        "model"
       ]
      }
@@ -9639,14 +9665,18 @@
      "modelSelection": {
       "type": "object",
       "properties": {
-       "provider": {},
-       "instanceId": {},
-       "model": {},
+       "instanceId": {
+        "type": "string"
+       },
+       "model": {
+        "type": "string"
+       },
        "options": {
         "type": "object"
        }
       },
       "required": [
+       "instanceId",
        "model"
       ]
      },
@@ -10403,6 +10433,16 @@
           }
          ]
         },
+        "waitingForInput": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
         "parentThreadId": {
          "anyOf": [
           {
@@ -11014,6 +11054,19 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 9007199254740991
+       },
+       "pendingQuestionRequestIds": {
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "archived": {
         "type": "boolean"
@@ -13678,6 +13731,17 @@
        }
       ]
      },
+     "snoozedUntil": {
+      "anyOf": [
+       {
+        "type": "string",
+        "description": "The thread stays snoozed until this time, so it is not back in the inbox yet."
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "next": {
       "anyOf": [
        {
@@ -13790,6 +13854,17 @@
          "failing",
          "pending"
         ]
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "snoozedUntil": {
+      "anyOf": [
+       {
+        "type": "string",
+        "description": "The thread stays snoozed until this time, so it is not back in the inbox yet."
        },
        {
         "type": "null"
