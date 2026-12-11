@@ -27,8 +27,8 @@ classifiers = [
 ]
 dependencies = [
   # Only add below (Copier)
-  "httpx2>=2.16",
-  "pydantic>=2.11",
+  "httpx2>=2.18",
+  "pydantic>=2.14",
 ]
 
 [project.urls]
@@ -44,9 +44,9 @@ pyt3 = "pyt3client.cli:app"
 
 [project.optional-dependencies]
 # The `pyt3` command line tool.
-cli = ["typer>=0.12"]
+cli = ["typer>=0.29"]
 # The native WebSocket RPC (`pyt3client.native`).
-native = ["websockets>=15"]
+native = ["websockets>=17"]
 
 [dependency-groups]
 dev = [
@@ -58,14 +58,14 @@ dev = [
   "pytest-asyncio",
   "pytest-cov",
   "pytest-xdist",  # CI runs the tests in parallel (-n auto)
-  "typer>=0.12",
+  "typer>=0.29",
 ]
 benchmark = ["pyinstrument"]
 # Regenerates src/pyt3client/models/tools.py: `uv run --group codegen scripts/generate_models.py`
-codegen = ["datamodel-code-generator>=0.99"]
+codegen = ["datamodel-code-generator>=0.111"]
 docs = [
   "mkdocstrings[python]",
-  "mknodes>=4.0.0",
+  "mknodes>=6.1.1",
   # Only add below (Copier)
 ]
 lint = [
