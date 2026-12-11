@@ -1,5 +1,9 @@
 """High-level async client for a T3 Code environment."""
 
+# The generated `models.tools` (about 4k lines) is the bulk of `import pyt3client` and
+# is only needed once a tool is called: imported lazily on 3.15+ (PEP 810; no-op on 3.14).
+__lazy_modules__ = ["pyt3client.models.tools"]
+
 import json
 import time
 from typing import TYPE_CHECKING, Self
