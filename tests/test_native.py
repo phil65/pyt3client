@@ -4,15 +4,21 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 import json
+import socket
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
 import httpx2
 import pytest
+
+
+# The `native` extra; the free-threaded CI job may run without extras.
+pytest.importorskip("websockets")
+
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
-from pyt3client import T3AuthError, T3RpcError
+from pyt3client import T3AuthError, T3ConnectionError, T3RpcError
 from pyt3client.native import (
     RpcSocket,
     T3NativeClient,
@@ -507,3 +513,13 @@ async def test_client_moves_threads_and_sets_groups() -> None:
     assert shell.group == group
     assert shell.handoff is not None
     assert (shell.handoff.state, shell.handoff.thread_id) == ("departed", "t7")
+
+
+async def test_socket_that_cannot_connect_raises_a_connection_error() -> None:
+    with socket.socket() as probe:  # a port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with pytest.raises(T3ConnectionError) as caught:
+        async with RpcSocket.connect(f"ws://127.0.0.1:{port}/ws?wsTicket=secret-ticket"):
+            pass
+    assert "secret-ticket" not in str(caught.value)

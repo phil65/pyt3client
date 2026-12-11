@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
-from pyt3client.errors import T3RpcError
+from pyt3client.errors import T3ConnectionError, T3RpcError
 from pyt3client.log import get_logger
 
 
@@ -148,10 +148,23 @@ class RpcSocket:
     @classmethod
     @asynccontextmanager
     async def connect(cls, url: str) -> AsyncGenerator[RpcSocket]:
-        """Open the socket at `url` (with its `wsTicket`) and close it on exit."""
-        from websockets.asyncio.client import connect
+        """Open the socket at `url` (with its `wsTicket`) and close it on exit.
 
-        async with connect(url, max_size=None) as connection:
+        Raises:
+            T3ConnectionError: The socket could not be opened (refused, failed
+                handshake, timeout).
+        """
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import InvalidHandshake, InvalidURI
+
+        try:
+            connection = await connect(url, max_size=None)
+        except (InvalidHandshake, InvalidURI, OSError, TimeoutError) as error:
+            # Without the query: it carries the one-time `wsTicket`.
+            address = url.split("?", 1)[0]
+            msg = f"websocket: {address}: {type(error).__name__}: {error}"
+            raise T3ConnectionError(msg) from error
+        async with connection:
             socket = cls(connection)
             socket._tasks = [
                 asyncio.create_task(socket._read(), name="t3-rpc-read"),
