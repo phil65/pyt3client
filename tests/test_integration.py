@@ -3,7 +3,7 @@ r"""End-to-end against a real T3 Code server.
 `test_agent_turn_and_follow_up` runs real agent turns on the server's
 `claudeAgent` provider (skipped when it is not set up). Start the server
 without `ANTHROPIC_API_KEY` / `CLAUDECODE` / `CLAUDE_*` in its environment, or
-Claude runs on that API key instead of the subscription login (see CLAUDE.md).
+Claude runs on that API key instead of the subscription login (see AGENTS.md).
 
 Never point this at your live install: it creates and deletes a project. Run an
 isolated server and mint a code for it:

@@ -190,6 +190,6 @@ the pairing code and token travel unencrypted.
 
 ## Development
 
-See [CLAUDE.md](CLAUDE.md) for the upstream map: where each protocol detail lives
+See [AGENTS.md](AGENTS.md) for the upstream map: where each protocol detail lives
 in the t3code repository, how the models are generated, and how to test against an
 isolated server.
