@@ -116,13 +116,14 @@ def pr_list(
     run_mcp(ctx, go)
 
 
-type PrInclude = Literal["body", "checks", "threads", "comments", "diff"]
+type PrInclude = Literal["body", "checks", "threads", "comments", "diff", "artifacts"]
 _PR_INCLUDES: dict[str, PrInclude] = {
     "body": "body",
     "checks": "checks",
     "threads": "threads",
     "comments": "comments",
     "diff": "diff",
+    "artifacts": "artifacts",
 }
 
 
@@ -134,7 +135,8 @@ def pr_show(
     include: Annotated[
         list[str] | None,
         typer.Option(
-            "--include", help="Extra detail: body, checks, threads, comments, diff (repeatable)."
+            "--include",
+            help="Extra detail: body, checks, threads, comments, diff, artifacts (repeatable).",
         ),
     ] = None,
     as_json: JsonFlag = False,

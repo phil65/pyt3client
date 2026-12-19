@@ -201,6 +201,8 @@ class ThreadGroup(T3Model):
 
     id: str
     name: str
+    icon: dict[str, JsonValue] | None = None
+    """Optional group icon (`ProjectIconOverride`), preserved when round-tripping."""
 
 
 class ThreadHandoff(_Open):
@@ -314,6 +316,8 @@ class ThreadShell(_Open):
     group: ThreadGroup | None = None
     handoff: ThreadHandoff | None = None
     """Set while the thread moves to another machine, or after it moved there."""
+    handoff_blocked: bool | None = None
+    """Set while some run blocks a user-started move (including a queued run held after Stop)."""
 
 
 class ShellSnapshotData(_Open):

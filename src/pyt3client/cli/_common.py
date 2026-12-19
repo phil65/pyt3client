@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 import sys
-from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Literal, NoReturn, Protocol
 
 import httpx2
 from pydantic import BaseModel, JsonValue
@@ -38,8 +38,15 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from pyt3client.models.auth import T3Credentials, T3NativeCredentials
-    from pyt3client.models.tools import Item, Project, ThreadReadOutput, ThreadWaitOutput
+    from pyt3client.models.tools import Project, ThreadReadOutput, ThreadWaitOutput
     from pyt3client.native import T3NativeClient
+
+
+class _ThreadItem(Protocol):
+    type: str
+    text: str | None
+    title: str | None
+    text_truncated: bool
 
 
 EXIT_OK = 0
@@ -204,7 +211,7 @@ def status_exit_code(status: ThreadStatus) -> int:
             return EXIT_TIMEOUT
 
 
-def item_line(item: Item) -> str:
+def item_line(item: _ThreadItem) -> str:
     role = item.type.removesuffix("_message")
     text = item.text if item.text is not None else (item.title or "")
     suffix = " …" if item.text_truncated else ""

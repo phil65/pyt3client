@@ -350,7 +350,7 @@ class T3NativeClient:
         if tool_overrides is not None:
             command["toolOverrides"] = dict(tool_overrides)
         if group is not None:
-            command["group"] = group.model_dump(mode="json")
+            command["group"] = group.model_dump(mode="json", exclude_none=True)
         seq = await self.dispatch(command)
         return tid, seq
 
@@ -376,11 +376,15 @@ class T3NativeClient:
         command: dict[str, JsonValue] = {
             "type": "thread.group.set",
             "threadId": thread_id,
-            "group": group.model_dump(mode="json") if group is not None else None,
+            "group": group.model_dump(mode="json", exclude_none=True)
+            if group is not None
+            else None,
         }
         if not isinstance(expected_group, _Unset):
             command["expectedGroup"] = (
-                expected_group.model_dump(mode="json") if expected_group is not None else None
+                expected_group.model_dump(mode="json", exclude_none=True)
+                if expected_group is not None
+                else None
             )
         return await self.dispatch(command)
 
