@@ -1,0 +1,69 @@
+#:schema https://raw.githubusercontent.com/phil65/repodeck/main/schema/repodeck.schema.json
+schema_version = 1
+
+[[watch]]
+name = "T3 Code MCP tools"
+type = "github-release"
+repo = "pingdotgg/t3code"
+prefix = "v"
+include_prereleases = true
+pin_json = "schemas/mcp_tools.json#serverInfo.version"
+url = "https://github.com/pingdotgg/t3code/releases"
+code = [
+  "schemas/mcp_tools.json",
+  "src/pyt3client/models/tools.py",
+  "scripts/generate_models.py",
+  "src/pyt3client/cli/",
+]
+playbook = "AGENTS.md"
+
+[[watch]]
+name = "T3 Code native RPC & auth contracts"
+type = "github-commits"
+repo = "pingdotgg/t3code"
+branch = "main"
+paths = [
+  "packages/contracts/src/orchestratorMcp.ts",
+  "packages/contracts/src/orchestrationV2.ts",
+  "packages/contracts/src/orchestrationV2ShellWire.ts",
+  "packages/contracts/src/environment.ts",
+  "packages/contracts/src/environmentHttp.ts",
+  "packages/contracts/src/auth.ts",
+  "packages/contracts/src/peerLink.ts",
+  "packages/contracts/src/rpc.ts",
+  "packages/contracts/src/modelSelection.ts",
+  "apps/server/src/mcp/McpHttpServer.ts",
+  "apps/server/src/peer/PeerMcpClient.ts",
+  "apps/server/src/peer/PeerLinks.ts",
+]
+pin = "fcd16695803e5bb7db445c473d8d0c1bb737a81e"
+url = "https://github.com/pingdotgg/t3code/tree/main/packages/contracts/src"
+code = [
+  "src/pyt3client/native/",
+  "src/pyt3client/auth.py",
+  "src/pyt3client/mcp.py",
+  "src/pyt3client/models/auth.py",
+  "src/pyt3client/models/environment.py",
+]
+playbook = "AGENTS.md"
+
+[[tasks]]
+id = "sync-t3code"
+name = "Sync pyt3client with latest T3 Code release"
+kind = "sync"
+watch = "T3 Code MCP tools"
+playbook = "AGENTS.md"
+prompt = "Download the latest pingdotgg/t3code linux-x64 release into a scratch directory, start an isolated server with Labs settings enabled and a git repo with a GitHub remote, run `uv run --group codegen scripts/generate_models.py fetch` to re-snapshot schemas/mcp_tools.json and regenerate src/pyt3client/models/tools.py, inspect upstream diffs in packages/contracts/src and apps/server/src/{mcp,auth,peer} to sync native RPC/auth/CLI changes, update AGENTS.md and .repodeck.toml pins, and run ruff, ty, pyright, unit tests, and integration tests."
+
+[[tasks]]
+id = "regen-models"
+name = "Regenerate MCP tool models from committed snapshot"
+kind = "sync"
+watch = "T3 Code MCP tools"
+cmd = "uv run --group codegen scripts/generate_models.py generate"
+
+[[tasks]]
+id = "verify"
+name = "Run lint, typechecks, and unit tests"
+kind = "verify"
+cmd = "uv run ruff check . && uv run ruff format --check . && uv run ty check && uvx pyright src tests scripts && uv run pytest"
