@@ -24,9 +24,8 @@ from pyt3client.models.tools import (
     DeleteScheduledTaskInput,
     ListScheduledTasksInput,
     RunScheduledTaskNowInput,
-    Schedule4,
     ScheduleTaskInput,
-    Weekday,
+    ScheduleTaskInputSchedule,
     WorkflowInput,
     WorkflowStopInput,
 )
@@ -123,17 +122,17 @@ def schedule_create(
     if kinds != 1:
         fail("pass exactly one of --every, --at, --once, or --webhook")
     if every_seconds is not None:
-        schedule = Schedule4(type="interval", every_ms=every_seconds * 1000)
+        schedule = ScheduleTaskInputSchedule(type="interval", every_ms=every_seconds * 1000)
     elif at is not None:
-        schedule = Schedule4(
+        schedule = ScheduleTaskInputSchedule(
             type="fixed_time",
             time_of_day=at,
-            weekdays=[Weekday(day) for day in weekday] if weekday else None,
+            weekdays=weekday or None,
         )
     elif once is not None:
-        schedule = Schedule4(type="once", run_at=once)
+        schedule = ScheduleTaskInputSchedule(type="once", run_at=once)
     else:
-        schedule = Schedule4(type="webhook")
+        schedule = ScheduleTaskInputSchedule(type="webhook")
     text = read_message(prompt)
 
     async def go(t3: T3Client) -> int:

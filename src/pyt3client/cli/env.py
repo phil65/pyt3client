@@ -25,7 +25,7 @@ from pyt3client.models.tools import (
     EnvironmentPreferencesUpdateInput,
     McpServersReadInput,
     McpServerUpdateInput,
-    Server,
+    McpServerUpdateInputServer,
     ThemeReadInput,
     ThemeSetInput,
 )
@@ -210,9 +210,11 @@ def mcp_set(
 ) -> None:
     """Add or update an agent MCP server (requires a full-access sign-in)."""
     if spec is not None:
-        server = Server.model_validate(read_json_object(spec, label="MCP server config"))
+        server = McpServerUpdateInputServer.model_validate(
+            read_json_object(spec, label="MCP server config")
+        )
     elif url is not None or command is not None:
-        server = Server()
+        server = McpServerUpdateInputServer()
         if url is not None:
             server.url = url
         if command is not None:
@@ -291,7 +293,7 @@ def register(app: typer.Typer) -> None:
                     )
                     typer.echo(f"  {model.id}{star}" + (f"  ({options})" if options else ""))
                 if provider.omitted_models:
-                    typer.echo(f"  … {provider.omitted_models.root} more")
+                    typer.echo(f"  … {provider.omitted_models} more")
             return EXIT_OK
 
         run_mcp(ctx, go)

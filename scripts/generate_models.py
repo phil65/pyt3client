@@ -28,14 +28,12 @@ with `t3 auth pairing create --base-dir /tmp/t3home --json`.
 """
 
 import argparse
-import ast
 import json
 from pathlib import Path
-import re
-import subprocess
 import sys
-import tempfile
 from typing import Any
+
+import oxmodel
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -131,7 +129,6 @@ def constant_name(tool_name: str) -> str:
 # (`ModelSelectionSource`, which also accepts a legacy `provider`); the server
 # always encodes this canonical form, and accepts it on input.
 MODEL_SELECTION: dict[str, Any] = {
-    "title": "ModelSelection",
     "type": "object",
     "properties": {
         "instanceId": {
@@ -142,18 +139,18 @@ MODEL_SELECTION: dict[str, Any] = {
         "options": {
             "type": "array",
             "description": "Model options, as listed by `orchestrator_capabilities`.",
-            "items": {
-                "title": "ProviderOptionSelection",
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "value": {"anyOf": [{"type": "string"}, {"type": "boolean"}]},
-                },
-                "required": ["id", "value"],
-            },
+            "items": {"$ref": "#/$defs/ProviderOptionSelection"},
         },
     },
     "required": ["instanceId", "model"],
+}
+PROVIDER_OPTION_SELECTION: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string"},
+        "value": {"anyOf": [{"type": "string"}, {"type": "boolean"}]},
+    },
+    "required": ["id", "value"],
 }
 # Advertised forms: the lenient decode side (with `provider`), and since 0.1.16-nightly.6030
 # the canonical shape (`OrchestratorMcpModelSelection` in orchestratorMcp.ts), whose
@@ -195,154 +192,32 @@ def patch_schema(node: Any) -> Any:
 
 
 def generate() -> None:
-    """Generate OUTPUT from SNAPSHOT with datamodel-code-generator."""
+    """Generate OUTPUT from SNAPSHOT with oxmodel."""
     snapshot = json.loads(SNAPSHOT.read_text())
     tools: list[dict[str, Any]] = snapshot["tools"]
-    defs: dict[str, Any] = {"ModelSelection": MODEL_SELECTION}
+    defs: dict[str, Any] = {
+        "ModelSelection": MODEL_SELECTION,
+        "ProviderOptionSelection": PROVIDER_OPTION_SELECTION,
+    }
     for tool in tools:
         base = class_base(tool["name"])
-        defs[f"{base}Input"] = {**patch_schema(tool["inputSchema"]), "title": f"{base}Input"}
+        defs[f"{base}Input"] = patch_schema(tool["inputSchema"])
         if output := tool.get("outputSchema"):
-            defs[f"{base}Output"] = {**patch_schema(output), "title": f"{base}Output"}
-    document = {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "T3McpTools",
-        "type": "object",
-        # Referencing every definition makes the generator emit all of them.
-        "properties": {name: {"$ref": f"#/$defs/{name}"} for name in defs},
-        "$defs": defs,
-    }
-    with tempfile.TemporaryDirectory() as tmp:
-        schema_path = Path(tmp) / "tools.schema.json"
-        models_path = Path(tmp) / "tools.py"
-        schema_path.write_text(json.dumps(document))
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "datamodel_code_generator",
-                "--input",
-                str(schema_path),
-                "--input-file-type",
-                "jsonschema",
-                "--output",
-                str(models_path),
-                "--output-model-type",
-                "pydantic_v2.BaseModel",
-                "--target-python-version",
-                "3.14",
-                "--disable-future-imports",
-                "--enum-field-as-literal",
-                "all",
-                "--use-union-operator",
-                "--use-standard-collections",
-                "--use-schema-description",
-                "--use-field-description",
-                "--use-double-quotes",
-                "--snake-case-field",
-                # Wire names come from the base class's camelCase alias generator;
-                # see _normalize_fields below.
-                "--base-class",
-                "pyt3client.models._base.T3Model",
-                "--use-title-as-name",
-                "--collapse-root-models",
-                # Identical nested shapes (project icons, schedules, ...) become one class.
-                "--reuse-model",
-                # Plain `str` / `int` with `Field(max_length=...)` instead of `constr(...)`,
-                # which type checkers cannot see through.
-                "--field-constraints",
-                "--disable-timestamp",
-                "--formatters",
-                "ruff-format",
-            ],
-            check=True,
-        )
-        models = models_path.read_text()
-    # The wrapper model only exists to make the generator emit every definition.
-    models = _normalize_fields(_drop_class(models, "T3McpTools"))
-    OUTPUT.write_text(_header(snapshot) + models + _registry(tools))
-    subprocess.run(["ruff", "format", "--quiet", str(OUTPUT)], check=True)
-    # Formatting collapses `= (Field(...))` wrappers left by the first pass; simplify again.
-    OUTPUT.write_text(_normalize_fields(OUTPUT.read_text()))
-    subprocess.run(["ruff", "check", "--fix", "--quiet", str(OUTPUT)], check=False)
-    subprocess.run(["ruff", "format", "--quiet", str(OUTPUT)], check=True)
-    print(f"Wrote {OUTPUT.relative_to(ROOT)} ({len(tools)} tools)")
-
-
-def _normalize_fields(source: str) -> str:
-    """Rewrite `Field(...)` calls so type checkers read the models like pydantic does.
-
-    Pyright and other `dataclass_transform` readers take a per-field `alias` as
-    the constructor keyword, and recognize a default only when passed as
-    `default=`. So for every field:
-
-    - `alias="x"` is dropped when `T3Model`'s camelCase generator yields the same
-      name from the field name; the rest (`_tag` on `field_tag`, `async` on
-      `async_`) stay. tests/test_models.py checks every wire name against the
-      snapshot.
-    - A positional default becomes `default=...`; a positional `...` (required)
-      is dropped.
-    """
-    from pydantic.alias_generators import to_camel
-
-    lines = source.splitlines(keepends=True)
-    offsets = [0]
-    for line in lines:
-        offsets.append(offsets[-1] + len(line))
-
-    def position(lineno: int, col: int) -> int:
-        # ast columns are UTF-8 byte offsets; the generated code is ASCII.
-        return offsets[lineno - 1] + col
-
-    edits: list[tuple[int, int, str]] = []
-    for node in ast.walk(ast.parse(source)):
-        if not (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name)
-            and node.value.func.id == "Field"
-        ):
-            continue
-        call = node.value
-        keywords = [
-            keyword
-            for keyword in call.keywords
-            if not (
-                keyword.arg == "alias"
-                and isinstance(keyword.value, ast.Constant)
-                and keyword.value.value == to_camel(node.target.id)
-            )
-        ]
-        parts = [
-            f"default={ast.get_source_segment(source, arg)}"
-            for arg in call.args
-            if not (isinstance(arg, ast.Constant) and arg.value is Ellipsis)
-        ]
-        parts += [ast.get_source_segment(source, keyword) or "" for keyword in keywords]
-        start = position(call.lineno, call.col_offset)
-        end = position(call.end_lineno or call.lineno, call.end_col_offset or 0)
-        edits.append((start, end, f"Field({', '.join(parts)})"))
-    for start, end, text in sorted(edits, reverse=True):
-        source = source[:start] + text + source[end:]
-    # A Field left with nothing but its default is just the default.
-    source = re.sub(r" = Field\(\)", "", source)
-    return re.sub(r" = Field\(default=None\)", " = None", source)
-
-
-def _drop_class(source: str, name: str) -> str:
-    """Remove one top-level class definition from generated source."""
-    lines = source.splitlines(keepends=True)
-    start = next(i for i, line in enumerate(lines) if line.startswith(f"class {name}("))
-    end = next(
-        (
-            i
-            for i in range(start + 1, len(lines))
-            if lines[i].strip() and not lines[i].startswith((" ", "\t"))
-        ),
-        len(lines),
+            defs[f"{base}Output"] = patch_schema(output)
+    models = oxmodel.generate(
+        {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": defs},
+        base_class="pyt3client.models._base.T3Model",
+        snake_case=True,
+        # T3Model's alias generator makes the camelCase names.
+        camel_aliases=True,
+        # Identical nested shapes (project icons, schedules, ...) become one class.
+        merge_classes=True,
+        line_length=100,
     )
-    return "".join(lines[:start] + lines[end:])
+    for warning in models.warnings:
+        print(f"{warning.location}: {warning.message}", file=sys.stderr)
+    OUTPUT.write_text(_header(snapshot) + models.code + _registry(tools))
+    print(f"Wrote {OUTPUT.relative_to(ROOT)} ({len(tools)} tools)")
 
 
 def _header(snapshot: dict[str, Any]) -> str:
@@ -368,16 +243,16 @@ def _registry(tools: list[dict[str, Any]]) -> str:
         output = f"{base}Output" if tool.get("outputSchema") else "JsonOutput"
         read_only = bool((tool.get("annotations") or {}).get("readOnlyHint", False))
         out.append(
-            f"{constant_name(name)}: ToolSpec[{base}Input, {output}] = ToolSpec(\n"
+            f"{constant_name(name)} = ToolSpec(\n"
             f'    name="{name}",\n'
             f"    input_type={base}Input,\n"
             f"    output_type={output},\n"
             f"    read_only={read_only},\n"
             ")\n"
         )
-    names = ", ".join(constant_name(tool["name"]) for tool in tools)
+    names = "".join(f"    {constant_name(tool['name'])},\n" for tool in tools)
     out.append(
-        f"\nALL_TOOLS: tuple[ToolSpec[Any, Any], ...] = ({names},)\n"
+        f"\nALL_TOOLS: tuple[ToolSpec[Any, Any], ...] = (\n{names})\n"
         '"""Every tool in the snapshot, in name order."""\n'
     )
     return "".join(out)

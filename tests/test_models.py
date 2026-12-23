@@ -61,7 +61,10 @@ def test_explicit_aliases_survive() -> None:
     """`_tag` and `async` cannot come from the camelCase generator."""
     names = {
         info.alias
-        for model in (tools.Run, tools.Script)
+        for model in (
+            tools.ReadPullRequestGuideOutputRunRunning,
+            tools.ProjectCreateInputScriptsItem,
+        )
         for info in model.model_fields.values()
         if info.alias
     }

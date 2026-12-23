@@ -177,8 +177,8 @@ B with a project whose git remote matches A's:
 The tools are defined in `apps/server/src/mcp/toolkits/*/tools.ts` (Effect Schema)
 and advertised as JSON Schema after `apps/server/src/mcp/advertisedJsonSchema.ts`
 simplifies them. Rather than port TypeScript by hand, we snapshot the advertised
-schemas and generate Pydantic models with datamodel-code-generator. Post-processing
-in `scripts/generate_models.py`:
+schemas and generate Pydantic models with
+[oxmodel](https://github.com/phil65/oxmodel):
 
 - **Schema patches.** Where the advertised schema is `{}` but the contract is
   precise, the canonical form is restored. The `ModelSelection` advertised is the
@@ -186,15 +186,17 @@ in `scripts/generate_models.py`:
   `packages/contracts/src/modelSelection.ts`). We use the wire form
   `{instanceId, model, options?: [{id, value}]}`. Re-check the patches whenever you
   re-snapshot.
-- **Field normalization** (`_normalize_fields`). Models subclass
-  `models/_base.T3Model` (`alias_generator=to_camel`). Per-field aliases are
-  dropped when `to_camel(field_name)` already produces them, and positional
-  defaults become `default=`. Without this, pyright flags every
-  `Model(snake_name=...)` call. The aliases that remain (`_tag`, `async`) are
-  intentional.
+- **Aliases.** Models subclass `models/_base.T3Model` (`alias_generator=to_camel`), so
+  only names the generator can't produce (`_tag`, `async`) have an alias of their own
+  (`camel_aliases=True`). With one on every field, pyright flags every
+  `Model(snake_name=...)` call.
+- **Names.** Nested objects are named after their place
+  (`ThreadLaunchInputWorkspaceStrategy`), identical ones share the first name
+  (`merge_classes=True`). To give one a name of its own, add it to `defs` in
+  `generate()`, as for `ModelSelection`.
 - `tests/test_models.py` checks every model's wire names, and the registry's
   `read_only` flags, against the snapshot. If it fails after regeneration, the
-  post-processing is wrong.
+  generator is wrong.
 
 To bump to a newer T3 Code: start an isolated server on the new version, run
 `fetch`, review the diff of `schemas/mcp_tools.json` and `models/tools.py`, then run

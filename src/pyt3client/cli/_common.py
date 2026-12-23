@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from pyt3client.models.auth import T3Credentials, T3NativeCredentials
-    from pyt3client.models.tools import Project, ThreadReadOutput, ThreadWaitOutput
+    from pyt3client.models.tools import ProjectReadOutput, ThreadReadOutput, ThreadWaitOutput
     from pyt3client.native import T3NativeClient
 
 
@@ -339,8 +339,8 @@ def run_native(
 # --- shared MCP query helpers ----------------------------------------------------
 
 
-async def all_projects(t3: T3Client) -> list[Project]:
-    projects: list[Project] = []
+async def all_projects(t3: T3Client) -> list[ProjectReadOutput]:
+    projects: list[ProjectReadOutput] = []
     cursor: int | None = None
     while True:
         params = ProjectListInput(limit=100) if cursor is None else ProjectListInput(cursor=cursor)
@@ -348,7 +348,7 @@ async def all_projects(t3: T3Client) -> list[Project]:
         projects.extend(page.projects)
         if page.next_cursor is None:
             return projects
-        cursor = page.next_cursor.root
+        cursor = page.next_cursor
 
 
 def server_path(text: str) -> PurePath | None:

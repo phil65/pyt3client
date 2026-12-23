@@ -62,7 +62,7 @@ dev = [
 ]
 benchmark = ["pyinstrument"]
 # Regenerates src/pyt3client/models/tools.py: `uv run --group codegen scripts/generate_models.py`
-codegen = ["datamodel-code-generator>=0.111"]
+codegen = ["oxmodel>=0.3.0"]
 docs = [
   "mkdocstrings[python]",
   "mknodes>=6.1.1",
@@ -274,7 +274,7 @@ max-complexity = 15
 "*tests/*" = ["D100", "PLR2004"]
 # typer turns every parameter into a CLI argument or option.
 "src/pyt3client/cli/*.py" = ["PLR0917"]
-"src/pyt3client/models/tools.py" = ["D", "E501", "N815", "RUF", "UP", "TC", "PIE790", "PYI051"]  # generated
+"src/pyt3client/models/tools.py" = ["E501", "I001", "PYI051", "TID251"]  # generated
 
 [tool.ruff.format]
 preview = true

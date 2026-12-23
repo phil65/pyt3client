@@ -44,21 +44,21 @@ from pyt3client.models.tools import (
     THREAD_SEND,
     THREAD_TRANSFER,
     THREAD_UPDATE,
-    Group,
     PendingRequestInput,
     QueueInput,
     ThreadConfigureInput,
     ThreadForceStopInput,
     ThreadGroupInput,
+    ThreadGroupInputGroup,
     ThreadInterruptInput,
     ThreadLaunchInput,
+    ThreadLaunchInputWorkspaceStrategy,
     ThreadListInput,
     ThreadOrganizeInput,
     ThreadSearchInput,
     ThreadSendInput,
     ThreadTransferInput,
     ThreadUpdateInput,
-    WorkspaceStrategy,
 )
 
 
@@ -338,7 +338,9 @@ def thread_group(
         if name is None:
             params = ThreadGroupInput(thread_id=thread, action="ungroup")
         else:
-            group = Group(id=group_id if group_id is not None else str(uuid4()), name=name.strip())
+            group = ThreadGroupInputGroup(
+                id=group_id if group_id is not None else str(uuid4()), name=name.strip()
+            )
             params = ThreadGroupInput(thread_id=thread, action="group", group=group)
         result = await t3.call(THREAD_GROUP, params)
         if as_json:
@@ -419,7 +421,7 @@ def register(app: typer.Typer) -> None:
                     echo_json(found)
                     return EXIT_OK
                 for match in found.matches:
-                    snippet = f"  {match.snippet.root}" if match.snippet else ""
+                    snippet = f"  {match.snippet}" if match.snippet else ""
                     typer.echo(f"{match.thread_id}\t{match.title}\t[{match.source}]{snippet}")
                 return EXIT_OK
             params = ThreadListInput(limit=limit)
@@ -545,7 +547,7 @@ def register(app: typer.Typer) -> None:
             if interaction is not None:
                 params.interaction_mode = interaction
             if worktree is not None:
-                strategy = WorkspaceStrategy(type="worktree", base_ref=worktree)
+                strategy = ThreadLaunchInputWorkspaceStrategy(type="worktree", base_ref=worktree)
                 if branch is not None:
                     strategy.branch = branch
                 params.workspace_strategy = strategy
