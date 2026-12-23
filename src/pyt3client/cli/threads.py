@@ -395,6 +395,7 @@ def register(app: typer.Typer) -> None:
             list[ThreadStatus] | None,
             typer.Option(help="Only threads in this status (repeatable)."),
         ] = None,
+        archived: Annotated[bool, typer.Option(help="List archived threads instead.")] = False,
         search: Annotated[
             str | None, typer.Option(help="Search titles, branches, PRs and messages instead.")
         ] = None,
@@ -430,6 +431,8 @@ def register(app: typer.Typer) -> None:
                 params.include_subagents = True
             if status:
                 params.statuses = list(status)
+            if archived:
+                params.archived = True
             listed = await t3.call(THREAD_LIST, params)
             if as_json:
                 echo_json(listed)

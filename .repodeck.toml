@@ -36,7 +36,7 @@ paths = [
   "apps/server/src/peer/PeerMcpClient.ts",
   "apps/server/src/peer/PeerLinks.ts",
 ]
-pin = "fcd16695803e5bb7db445c473d8d0c1bb737a81e"
+pin = "513119bf6dd413485d4a8c59d8095c2b5653403f"
 url = "https://github.com/pingdotgg/t3code/tree/main/packages/contracts/src"
 code = [
   "src/pyt3client/native/",

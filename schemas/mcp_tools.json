@@ -1,7 +1,7 @@
 {
  "serverInfo": {
   "name": "T3 Code",
-  "version": "0.1.18-nightly.20261219.6491"
+  "version": "0.1.18-nightly.20261223.6656"
  },
  "tools": [
   {
@@ -2258,6 +2258,16 @@
         "type": "null"
        }
       ]
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -3719,7 +3729,12 @@
           "properties": {
            "provider": {
             "anyOf": [
-             {},
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             },
              {
               "type": "null"
              }
@@ -3727,13 +3742,20 @@
            },
            "instanceId": {
             "anyOf": [
-             {},
+             {
+              "type": "string"
+             },
+             {
+              "type": "null"
+             },
              {
               "type": "null"
              }
             ]
            },
-           "model": {},
+           "model": {
+            "type": "string"
+           },
            "options": {
             "anyOf": [
              {
@@ -5112,11 +5134,14 @@
   },
   {
    "name": "t3_environment_preferences_update",
-   "description": "Update environment-wide preferences. Live full-access or default caller thread only. Omitted fields are unchanged; `customInstructions: ''` clears it.",
+   "description": "Update environment preferences. Live full-access or default caller only. Omitted fields stay; `''` clears.",
    "inputSchema": {
     "type": "object",
     "properties": {
      "environmentId": {
+      "type": "string"
+     },
+     "environmentName": {
       "type": "string"
      },
      "defaultThreadEnvMode": {
@@ -5172,6 +5197,16 @@
    "outputSchema": {
     "type": "object",
     "properties": {
+     "environmentName": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "defaultThreadEnvMode": {},
      "newWorktreesStartFromOrigin": {
       "anyOf": [
@@ -5303,6 +5338,16 @@
      "preferences": {
       "type": "object",
       "properties": {
+       "environmentName": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
        "defaultThreadEnvMode": {},
        "newWorktreesStartFromOrigin": {
         "anyOf": [
@@ -6537,7 +6582,12 @@
         "properties": {
          "provider": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -6545,13 +6595,20 @@
          },
          "instanceId": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
           ]
          },
-         "model": {},
+         "model": {
+          "type": "string"
+         },
          "options": {
           "anyOf": [
            {
@@ -7108,7 +7165,12 @@
         "properties": {
          "provider": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -7116,13 +7178,20 @@
          },
          "instanceId": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
           ]
          },
-         "model": {},
+         "model": {
+          "type": "string"
+         },
          "options": {
           "anyOf": [
            {
@@ -7673,7 +7742,12 @@
            "properties": {
             "provider": {
              "anyOf": [
-              {},
+              {
+               "type": "string"
+              },
+              {
+               "type": "null"
+              },
               {
                "type": "null"
               }
@@ -7681,13 +7755,20 @@
             },
             "instanceId": {
              "anyOf": [
-              {},
+              {
+               "type": "string"
+              },
+              {
+               "type": "null"
+              },
               {
                "type": "null"
               }
              ]
             },
-            "model": {},
+            "model": {
+             "type": "string"
+            },
             "options": {
              "anyOf": [
               {
@@ -8251,7 +8332,12 @@
         "properties": {
          "provider": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -8259,13 +8345,20 @@
          },
          "instanceId": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
           ]
          },
-         "model": {},
+         "model": {
+          "type": "string"
+         },
          "options": {
           "anyOf": [
            {
@@ -8974,7 +9067,12 @@
         "properties": {
          "provider": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
@@ -8982,13 +9080,20 @@
          },
          "instanceId": {
           "anyOf": [
-           {},
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           },
            {
             "type": "null"
            }
           ]
          },
-         "model": {},
+         "model": {
+          "type": "string"
+         },
          "options": {
           "anyOf": [
            {
@@ -10214,7 +10319,12 @@
       "properties": {
        "provider": {
         "anyOf": [
-         {},
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         },
          {
           "type": "null"
          }
@@ -10222,13 +10332,20 @@
        },
        "instanceId": {
         "anyOf": [
-         {},
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         },
          {
           "type": "null"
          }
         ]
        },
-       "model": {},
+       "model": {
+        "type": "string"
+       },
        "options": {
         "anyOf": [
          {
@@ -10326,7 +10443,7 @@
   {
    "name": "t3_thread_list",
    "title": "List T3 threads",
-   "description": "Newest first by project or `allProjects`. Page with `cursor`. `clientRequestId` finds your active launch (a miss may be in flight).",
+   "description": "Newest first by project or `allProjects`. `clientRequestId` finds your active launch (a miss may be in flight).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -10372,6 +10489,9 @@
       "type": "boolean"
      },
      "includeSubagents": {
+      "type": "boolean"
+     },
+     "archived": {
       "type": "boolean"
      },
      "cursor": {
@@ -10936,6 +11056,34 @@
          ],
          "description": "A subagent its provider runs. Read it, but t3_thread_send refuses it; to change its work, message its parent thread. Absent when the thread takes messages."
         },
+        "movedTo": {
+         "anyOf": [
+          {
+           "type": "object",
+           "properties": {
+            "environmentId": {
+             "type": "string"
+            },
+            "label": {
+             "type": "string"
+            },
+            "threadId": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "environmentId",
+            "label",
+            "threadId"
+           ],
+           "additionalProperties": true
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "description": "This thread moved to a linked environment and continues there as `threadId`. This is the old copy: its status and settled state are out of date."
+        },
         "delegatedFrom": {
          "anyOf": [
           {
@@ -10957,6 +11105,16 @@
             "title"
            ],
            "additionalProperties": true
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "archivedAt": {
+         "anyOf": [
+          {
+           "type": "string"
           },
           {
            "type": "null"
@@ -11495,6 +11653,34 @@
          }
         ],
         "description": "A subagent its provider runs. Read it, but t3_thread_send refuses it; to change its work, message its parent thread. Absent when the thread takes messages."
+       },
+       "movedTo": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "environmentId": {
+            "type": "string"
+           },
+           "label": {
+            "type": "string"
+           },
+           "threadId": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "environmentId",
+           "label",
+           "threadId"
+          ],
+          "additionalProperties": true
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "This thread moved to a linked environment and continues there as `threadId`. This is the old copy: its status and settled state are out of date."
        },
        "delegatedFrom": {
         "anyOf": [
@@ -12230,7 +12416,7 @@
   },
   {
    "name": "t3_thread_search",
-   "description": "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+   "description": "Search active non-subagent threads by title, branch, PR, project, then messages. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
    "inputSchema": {
     "type": "object",
     "properties": {
