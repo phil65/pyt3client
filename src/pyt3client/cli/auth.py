@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from pyt3client.models.auth import McpAccess, T3Credentials, T3NativeCredentials
 
 
+NATIVE_TOKEN_STAYS = "The native token stays valid until revoked in T3 Code."
+
+
 def _env_summary(credentials: T3Credentials) -> dict[str, JsonValue]:
     return {
         "url": credentials.base_url,
@@ -150,14 +153,24 @@ def register(app: typer.Typer) -> None:
             typer.Argument(help="Environment to forget (default: --env or the only one)."),
         ] = None,
     ) -> None:
-        """Revoke the MCP token (when supported and reachable) and forget a saved sign-in."""
+        """Revoke the MCP token (when supported and reachable) and forget a saved sign-in.
+
+        Forgets the native sign-in too; its token stays valid until you revoke it in T3 Code.
+        """
         runtime = get_runtime(ctx)
         try:
-            chosen, credentials = store.select(store.load(), alias or runtime.env)
+            environments = store.load()
+            native = store.load_native()
+            chosen, _ = store.select({**native, **environments}, alias or runtime.env)
             store.update(chosen, None)
             store.update_native(chosen, None)
         except store.StoreError as error:
             fail(str(error))
+
+        credentials = environments.get(chosen)
+        if credentials is None:
+            typer.echo(f"Forgot {chosen}. {NATIVE_TOKEN_STAYS}")
+            return
 
         async def revoke_remote() -> bool:
             async with runtime.http_client() as http:
@@ -172,8 +185,12 @@ def register(app: typer.Typer) -> None:
             revoked = asyncio.run(revoke_remote())
         except T3Error, httpx2.HTTPError:
             revoked = False
-        if revoked:
+        if revoked and chosen in native:
+            typer.echo(f"Revoked the MCP token and forgot {chosen}. {NATIVE_TOKEN_STAYS}")
+        elif revoked:
             typer.echo(f"Revoked and forgot {chosen}.")
+        elif chosen in native:
+            typer.echo(f"Forgot {chosen}. Its tokens stay valid until revoked in T3 Code.")
         else:
             typer.echo(f"Forgot {chosen}. The token stays valid until revoked in T3 Code.")
 
@@ -187,8 +204,9 @@ def register(app: typer.Typer) -> None:
             fail(str(error))
         if as_json:
             listed: dict[str, JsonValue] = {}
-            for alias, creds in environments.items():
-                summary = _env_summary(creds)
+            for alias, saved in sorted({**native, **environments}.items()):
+                creds = environments.get(alias)
+                summary = {"url": saved.base_url} if creds is None else _env_summary(creds)
                 if (signed_in := native.get(alias)) is not None:
                     summary["native"] = {
                         "expiresAt": signed_in.expires_at.isoformat(),
@@ -197,17 +215,15 @@ def register(app: typer.Typer) -> None:
                 listed[alias] = summary
             echo_json(listed)
             return
-        if not environments:
+        if not environments and not native:
             typer.echo("No environment saved. Run `pyt3 login <url> <pairing-code>`.")
             return
-        for alias, credentials in sorted(environments.items()):
-            state = (
-                "EXPIRED"
-                if store.is_expired(credentials)
-                else f"until {credentials.expires_at:%Y-%m-%d}"
-            )
+        for alias, saved in sorted({**native, **environments}.items()):
+            state = "EXPIRED" if store.is_expired(saved) else f"until {saved.expires_at:%Y-%m-%d}"
+            credentials = environments.get(alias)
+            access = credentials.access if credentials is not None else "-"
+            environment_id = credentials.environment_id if credentials is not None else "-"
             native_state = "native" if alias in native else "-"
             typer.echo(
-                f"{alias}\t{credentials.base_url}\t{credentials.access}\t{state}"
-                f"\t{credentials.environment_id}\t{native_state}"
+                f"{alias}\t{saved.base_url}\t{access}\t{state}\t{environment_id}\t{native_state}"
             )

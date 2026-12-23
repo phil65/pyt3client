@@ -60,7 +60,7 @@ def schedule_list(
     task_id: Annotated[str | None, typer.Option("--id", help="Read one scheduled task id.")] = None,
     as_json: JsonFlag = False,
 ) -> None:
-    """List scheduled tasks."""
+    """List scheduled tasks; with --id, also print the task's prompt."""
 
     async def go(t3: T3Client) -> int:
         params = ListScheduledTasksInput()
@@ -82,6 +82,8 @@ def schedule_list(
                 f"{task.scheduled_task_id}\t[{state}]\t{task.schedule.type}"
                 f"\t{task.last_run_status}\tnext={nxt}\t{task.title}"
             )
+            if task_id is not None and task.prompt is not None:
+                typer.echo(f"\n{task.prompt}")
         return EXIT_OK
 
     run_mcp(ctx, go)

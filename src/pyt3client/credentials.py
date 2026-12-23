@@ -207,9 +207,9 @@ def _write(store: _StoreFile) -> Path:
     return path
 
 
-def select(
-    environments: Mapping[str, T3Credentials], alias: str | None
-) -> tuple[str, T3Credentials]:
+def select[C: T3Credentials | T3NativeCredentials](
+    environments: Mapping[str, C], alias: str | None
+) -> tuple[str, C]:
     """The environment named `alias`, or the only saved one when `alias` is None.
 
     Raises:

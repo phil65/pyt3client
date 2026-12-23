@@ -425,14 +425,59 @@ def test_login_native_joins_the_mcp_sign_in_and_logout_forgets_both(logged_in: P
     assert store.load_native() == {}
 
 
-def test_saving_mcp_sign_ins_keeps_native_ones(config_home: Path) -> None:
-    native = T3NativeCredentials(
+def _native_credentials() -> T3NativeCredentials:
+    return T3NativeCredentials(
         base_url=BASE_URL,
         access_token=SecretStr("n"),
         expires_at=datetime.now(UTC) + timedelta(days=1),
         scopes=(),
     )
-    store.save_native({"home": native})
+
+
+@pytest.mark.parametrize("arguments", [["logout", "box"], ["--env", "box", "logout"], ["logout"]])
+def test_logout_forgets_a_native_only_sign_in(config_home: Path, arguments: list[str]) -> None:
+    oauth = FakeOAuthServer()
+    store.save_native({"box": _native_credentials()})
+    result = invoke(oauth, *arguments)
+    assert result.exit_code == 0, result.output
+    assert "Forgot box. The native token stays valid" in result.stdout
+    assert store.load_native() == {}
+    assert oauth.revoked_tokens == []  # /oauth/mcp/revoke is for MCP tokens only
+
+
+def test_logout_asks_when_mcp_and_native_aliases_differ(logged_in: Path) -> None:
+    store.save_native({"box": _native_credentials()})
+    result = invoke(FakeOAuthServer(), "logout")
+    assert result.exit_code == 1
+    assert "box, home" in result.stderr
+    assert set(store.load()) == {"home"}
+    assert set(store.load_native()) == {"box"}
+
+
+def test_logout_says_that_the_native_token_is_not_revoked(logged_in: Path) -> None:
+    oauth = FakeOAuthServer()
+    store.save_native({"home": _native_credentials()})
+    result = invoke(oauth, "logout")
+    assert result.exit_code == 0, result.output
+    assert "Revoked the MCP token and forgot home. The native token stays valid" in result.stdout
+    assert oauth.revoked_tokens == [TOKEN]
+
+
+def test_envs_lists_native_only_sign_ins(logged_in: Path, server: FakeMcpServer) -> None:
+    store.save_native({"box": _native_credentials()})
+    listed = json.loads(invoke(server, "envs", "--json").stdout)
+    assert list(listed) == ["box", "home"]
+    assert listed["box"]["url"] == BASE_URL
+    assert listed["box"]["native"]["expired"] is False
+    assert "native" not in listed["home"]
+    box, home = invoke(server, "envs").stdout.splitlines()
+    assert box.startswith(f"box\t{BASE_URL}\t-\tuntil ")
+    assert box.endswith("\t-\tnative")
+    assert home.endswith("\t-")
+
+
+def test_saving_mcp_sign_ins_keeps_native_ones(config_home: Path) -> None:
+    store.save_native({"home": _native_credentials()})
     store.save({"home": credentials()})
     assert store.load_native()["home"].access_token.get_secret_value() == "n"
 
@@ -713,7 +758,10 @@ def test_schedule_and_workflow_subcommands(logged_in: Path, server: FakeMcpServe
         {"runs": [wf_run]} if args["action"] == "list" else {"run": wf_run, "steps": []}
     )
 
-    assert "Nightly" in invoke(server, "schedule", "list").stdout
+    listed = invoke(server, "schedule", "list").stdout
+    assert "Nightly" in listed
+    assert "Check CI" not in listed
+    assert "Check CI" in invoke(server, "schedule", "list", "--id", "st-1").stdout
     created = invoke(server, "schedule", "create", "p1", "Check CI", "--every", "3600")
     assert created.exit_code == 0, created.output
     assert server.calls[-1][1]["schedule"] == {"type": "interval", "everyMs": 3600000}

@@ -146,7 +146,8 @@ waits for an answer or approval, and 3 when `--timeout` ran out.
 
 Tokens are saved in `$XDG_CONFIG_HOME/pyt3client/credentials.json` (mode 0600).
 `pyt3 envs` lists them without the tokens. `pyt3 logout` revokes the MCP token on
-the server (when supported and reachable) and forgets the saved sign-in.
+the server (when supported and reachable) and forgets the saved sign-in, the native one
+included (its token stays valid until you revoke it in T3 Code).
 
 ## Other machines
 
