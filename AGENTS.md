@@ -31,7 +31,6 @@ code is TypeScript built on Effect.
 uv sync --all-groups
 uv run pytest                                   # unit tests; integration tests skip
 uv run ruff check . && uv run ruff format --check . && uv run ty check
-uvx pyright src tests scripts                   # editors use pyright; keep it clean too
 uv run --group codegen scripts/generate_models.py generate              # from snapshot
 uv run --group codegen scripts/generate_models.py fetch --url URL --token TOKEN  # re-snapshot
 ```
