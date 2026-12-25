@@ -250,9 +250,11 @@ class RpcSocket:
                     case _Exit(exit=_ExitFailure() as failure):
                         ended = True
                         raise T3RpcError(tag, _failure_message(failure), cause=_dump(failure))
-                    case _Closed(error=error) | _FrameError(error=error):
+                    case _Closed(error=error):
                         ended = True
                         raise error
+                    case _FrameError(error=error):
+                        raise error  # The server goes on: interrupt the request
         finally:
             self._pending.pop(request_id, None)
             if not ended and self._closed is None:

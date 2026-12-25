@@ -259,13 +259,12 @@ class T3Client:
             environment_id: Linked environment the thread lives in, if not this one.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
-        answered_once = False
         retry_deadline: float | None = None
 
         async def call_resilient[InputT: BaseModel, OutputT: BaseModel](
             tool: ToolSpec[InputT, OutputT], params: InputT, call_timeout: float | None
         ) -> OutputT:
-            nonlocal answered_once, retry_deadline
+            nonlocal retry_deadline
             while True:
                 try:
                     value = await self.call(tool, params, timeout=call_timeout)
@@ -275,7 +274,7 @@ class T3Client:
                         and error.status not in _TRANSIENT_HTTP_STATUSES
                     ):
                         raise
-                    if not answered_once:
+                    if self.server_info is None:  # This address has never answered
                         raise
                     now = time.monotonic()
                     if deadline is not None and now >= deadline:
@@ -288,8 +287,10 @@ class T3Client:
                     if now >= limit:
                         raise
                     await asyncio.sleep(min(WAIT_RETRY_DELAY_SECONDS, limit - now))
+                    if deadline is not None and isinstance(params, ThreadWaitInput):
+                        left_ms = max(1, (deadline - time.monotonic()) * 1000)
+                        params.timeout_ms = min(params.timeout_ms or left_ms, left_ms)
                     continue
-                answered_once = True
                 retry_deadline = None
                 return value
 

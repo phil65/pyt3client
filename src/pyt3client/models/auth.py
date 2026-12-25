@@ -128,3 +128,5 @@ class T3NativeCredentials(BaseModel):
     access_token: SecretStr
     expires_at: datetime
     scopes: tuple[str, ...]
+    environment_id: str | None = None
+    """The environment the token belongs to, when known at sign-in time."""

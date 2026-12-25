@@ -11,7 +11,7 @@ import sys
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn, Protocol
 
 import httpx2
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, ValidationError
 import typer
 
 from pyt3client import credentials as store
@@ -60,6 +60,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_WAITING = 2
 EXIT_TIMEOUT = 3
+EXIT_INTERRUPTED = 130
 
 LOGIN_HINT = "Run `pyt3 login <url> <pairing-code>` again."
 LOGIN_NATIVE_HINT = "Run `pyt3 login-native <url> <pairing-token>` first."
@@ -129,6 +130,15 @@ def fail(message: str, *, hint: str | None = None, code: int = EXIT_FAILED) -> N
     if hint:
         typer.echo(f"hint: {hint}", err=True)
     raise typer.Exit(code)
+
+
+def fail_validation(error: ValidationError) -> NoReturn:
+    """Turn a pydantic `ValidationError` from CLI inputs into a single-line error."""
+    details = "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'input'}: {item['msg']}"
+        for item in error.errors(include_url=False)
+    )
+    fail(f"invalid value: {details}")
 
 
 def read_message(message: str) -> str:
@@ -317,13 +327,19 @@ def run_mcp(ctx: typer.Context, operation: Callable[[T3Client], Awaitable[int]])
         fail(f"protocol: {error}")
     except T3Error as error:
         fail(str(error))
+    except ValidationError as error:
+        fail_validation(error)
     except httpx2.HTTPError as error:
         fail(f"cannot reach {alias!r} at {credentials.base_url}: {error}")
     raise typer.Exit(code)
 
 
 def run_native(
-    ctx: typer.Context, operation: Callable[[T3NativeClient], Awaitable[int]]
+    ctx: typer.Context,
+    operation: Callable[[T3NativeClient], Awaitable[int]],
+    *,
+    interrupt_exit_code: int = EXIT_INTERRUPTED,
+    interrupt_note: str | None = None,
 ) -> NoReturn:
     """Run `operation` against the selected environment's native WebSocket RPC."""
     try:
@@ -354,10 +370,14 @@ def run_native(
         fail(f"protocol: {error}")
     except T3Error as error:
         fail(str(error))
+    except ValidationError as error:
+        fail_validation(error)
     except httpx2.HTTPError as error:
         fail(f"cannot reach {alias!r} at {credentials.base_url}: {error}")
     except KeyboardInterrupt:
-        raise typer.Exit(EXIT_OK) from None
+        if interrupt_note:
+            typer.echo(interrupt_note, err=True)
+        raise typer.Exit(interrupt_exit_code) from None
     raise typer.Exit(code)
 
 
@@ -493,7 +513,9 @@ async def read_newest(
         else item
         for item in read.items
     ]
-    return read.model_copy(update={"items": items})
+    # The note says that text was cut off and how to read it.
+    note = read.note if any(item.text_truncated for item in items) else None
+    return read.model_copy(update={"items": items, "note": note})
 
 
 async def latest_reply(t3: T3Client, thread_id: str, run_id: str | None) -> str | None:

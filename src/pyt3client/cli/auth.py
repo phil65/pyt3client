@@ -1,6 +1,9 @@
 """Auth and saved environment commands: login, login-native, logout, envs."""
 
 import asyncio
+from contextlib import suppress
+from itertools import chain, count
+import re
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import httpx2
@@ -13,12 +16,74 @@ from pyt3client.errors import T3AuthError, T3Error
 
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pydantic import JsonValue
 
     from pyt3client.models.auth import McpAccess, T3Credentials, T3NativeCredentials
 
 
 NATIVE_TOKEN_STAYS = "The native token stays valid until revoked in T3 Code."
+
+
+def _matches_environment(
+    entry: T3Credentials | T3NativeCredentials,
+    environment_id: str | None,
+    base_url: str,
+) -> bool:
+    """True when `entry` belongs to the same environment."""
+    entry_env = entry.environment_id
+    if environment_id is not None and entry_env is not None:
+        return entry_env == environment_id
+    return entry.base_url == base_url
+
+
+def _alias_conflict(
+    alias: str,
+    environment_id: str | None,
+    base_url: str,
+    mcp_saved: Mapping[str, T3Credentials],
+    native_saved: Mapping[str, T3NativeCredentials],
+) -> T3Credentials | T3NativeCredentials | None:
+    """Existing sign-in at `alias` belonging to a different environment, or None."""
+    for table in (mcp_saved, native_saved):
+        existing = table.get(alias)
+        if existing is not None and not _matches_environment(existing, environment_id, base_url):
+            return existing
+    return None
+
+
+def _pick_default_alias(
+    base_alias: str,
+    environment_id: str | None,
+    base_url: str,
+    mcp_saved: Mapping[str, T3Credentials],
+    native_saved: Mapping[str, T3NativeCredentials],
+    *,
+    keep_named: bool = False,
+) -> str:
+    """Reuse an existing alias for this environment, else pick a free suffixed alias.
+
+    With `keep_named`, an MCP sign-in saved with `--name` is not replaced: it can be a second
+    one for the same environment, with another access level.
+    """
+
+    def is_free(alias: str) -> bool:
+        found = _alias_conflict(alias, environment_id, base_url, mcp_saved, native_saved)
+        return found is None
+
+    default = re.compile(rf"{re.escape(base_alias)}(-\d+)?")
+    same = [
+        alias
+        for alias, saved in [*mcp_saved.items(), *native_saved.items()]
+        if _matches_environment(saved, environment_id, base_url) and is_free(alias)
+    ]
+    same.sort(key=lambda alias: default.fullmatch(alias) is None)  # Default aliases first
+    for alias in same:
+        if not keep_named or alias not in mcp_saved or default.fullmatch(alias):
+            return alias
+    suffixed = (f"{base_alias}-{number}" for number in count(2))
+    return next(alias for alias in chain([base_alias], suffixed) if is_free(alias))
 
 
 def _env_summary(credentials: T3Credentials) -> dict[str, JsonValue]:
@@ -61,10 +126,28 @@ def register(app: typer.Typer) -> None:
                     url, pairing_code, access=level, client_name=client_name, http_client=http
                 )
                 descriptor = await fetch_descriptor(credentials.base_url, http_client=http)
-            return name or store.default_alias(descriptor.label, credentials.base_url), credentials
+            return descriptor.label, credentials
 
         try:
-            alias, credentials = asyncio.run(go())
+            label, credentials = asyncio.run(go())
+            mcp_saved = store.load()
+            native_saved = store.load_native()
+            replaced = None
+            if name is not None:
+                alias = name
+                replaced = _alias_conflict(
+                    alias, credentials.environment_id, credentials.base_url, mcp_saved, native_saved
+                )
+            else:
+                base_alias = store.default_alias(label, credentials.base_url)
+                alias = _pick_default_alias(
+                    base_alias,
+                    credentials.environment_id,
+                    credentials.base_url,
+                    mcp_saved,
+                    native_saved,
+                    keep_named=True,
+                )
             path = store.update(alias, credentials)
         except T3AuthError as error:
             fail(f"auth: {error}")
@@ -72,6 +155,11 @@ def register(app: typer.Typer) -> None:
             fail(f"cannot sign in at {url}: {error}")
         except store.StoreError as error:
             fail(str(error))
+        if replaced is not None:
+            typer.echo(
+                f"note: replaced saved sign-in for {alias!r} ({replaced.base_url}).",
+                err=True,
+            )
         if as_json:
             echo_json({"alias": alias, "path": str(path)} | _env_summary(credentials))
             return
@@ -108,21 +196,39 @@ def register(app: typer.Typer) -> None:
 
         runtime = get_runtime(ctx)
 
-        async def go() -> tuple[str, T3NativeCredentials]:
+        async def go() -> tuple[str | None, T3NativeCredentials]:
             async with runtime.http_client() as http:
                 credentials = await sign_in_native(
                     url, pairing_token, label=client_name, http_client=http
                 )
-                if name is not None:
-                    return name, credentials
-                for alias, saved in store.load().items():
-                    if saved.base_url == credentials.base_url:
-                        return alias, credentials
-                descriptor = await fetch_descriptor(credentials.base_url, http_client=http)
-            return store.default_alias(descriptor.label, credentials.base_url), credentials
+                label: str | None = None
+                with suppress(T3Error, httpx2.HTTPError):
+                    descriptor = await fetch_descriptor(credentials.base_url, http_client=http)
+                    label = descriptor.label
+                    credentials = credentials.model_copy(
+                        update={"environment_id": descriptor.environment_id}
+                    )
+            return label, credentials
 
         try:
-            alias, credentials = asyncio.run(go())
+            label, credentials = asyncio.run(go())
+            mcp_saved = store.load()
+            native_saved = store.load_native()
+            replaced = None
+            if name is not None:
+                alias = name
+                replaced = _alias_conflict(
+                    alias, credentials.environment_id, credentials.base_url, mcp_saved, native_saved
+                )
+            else:
+                base_alias = store.default_alias(label or "", credentials.base_url)
+                alias = _pick_default_alias(
+                    base_alias,
+                    credentials.environment_id,
+                    credentials.base_url,
+                    mcp_saved,
+                    native_saved,
+                )
             path = store.update_native(alias, credentials)
         except T3AuthError as error:
             fail(f"auth: {error}")
@@ -130,6 +236,11 @@ def register(app: typer.Typer) -> None:
             fail(f"cannot sign in at {url}: {error}")
         except store.StoreError as error:
             fail(str(error))
+        if replaced is not None:
+            typer.echo(
+                f"note: replaced saved sign-in for {alias!r} ({replaced.base_url}).",
+                err=True,
+            )
         if as_json:
             summary: dict[str, JsonValue] = {
                 "alias": alias,

@@ -789,9 +789,13 @@ def test_schedule_and_workflow_subcommands(logged_in: Path, server: FakeMcpServe
     assert wf_list.exit_code == 0, wf_list.output
     assert "wf-1" in wf_list.stdout
     assert (
-        invoke(server, "workflow", "start", "deploy", "--input", '{"env": "prod"}').exit_code == 0
+        invoke(
+            server, "workflow", "start", "deploy", "--key", "k1", "--input", '{"env": "prod"}'
+        ).exit_code
+        == 0
     )
     assert server.calls[-1][1]["input"] == {"env": "prod"}
+    assert server.calls[-1][1]["idempotencyKey"] == "k1"
 
 
 def test_pr_ci_and_issue_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
@@ -1082,6 +1086,7 @@ def test_long_messages_are_fetched_in_full_for_wait_and_show(
             ],
             "nextPosition": None,
             "hasMore": False,
+            "note": "Text was cut off.",
         })
 
     server.tools["t3_thread_read"] = read_long
@@ -1093,6 +1098,7 @@ def test_long_messages_are_fetched_in_full_for_wait_and_show(
     assert shown.exit_code == 0, shown.output
     assert f"[assistant] {full_text}" in shown.stdout
     assert " …" not in shown.stdout
+    assert shown.stderr == ""
 
 
 def test_wait_with_output_schema_exits_1_when_completed_without_output(
@@ -1117,3 +1123,336 @@ def test_wait_with_output_schema_exits_1_when_completed_without_output(
     assert res.exit_code == 1, res.output
     assert "PONG" in res.stdout
     assert "completed without the requested output" in res.stderr
+
+
+def test_threads_follows_pagination_and_accepts_limit_above_100(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#29: `pyt3 threads` follows nextCursor across byte-capped pages and allows --limit > 100."""
+    all_rows = [
+        thread_state("idle") | {"threadId": f"t{i}", "title": f"Thread {i}"} for i in range(130)
+    ]
+
+    def list_paged(args: dict[str, Any]) -> dict[str, Any]:
+        # Simulate the server's 30 KB byte cap (~32 rows per page) regardless of limit.
+        assert args["limit"] <= 100
+        start = args.get("cursor") or 0
+        page_size = min(args["limit"], 32)
+        chunk = all_rows[start : start + page_size]
+        next_cursor = start + len(chunk) if start + len(chunk) < len(all_rows) else None
+        return tool_result({
+            "projectId": None,
+            "currentThreadId": None,
+            "threads": chunk,
+            "nextCursor": next_cursor,
+            "total": len(all_rows),
+        })
+
+    server.tools["t3_thread_list"] = list_paged
+
+    default_res = invoke(server, "threads")
+    assert default_res.exit_code == 0, default_res.output
+    assert len(default_res.stdout.splitlines()) == 50
+    assert "80 more" in default_res.stderr
+
+    all_res = invoke(server, "threads", "--limit", "200", "--json")
+    assert all_res.exit_code == 0, all_res.output
+    parsed = json.loads(all_res.stdout)
+    assert len(parsed["threads"]) == 130
+    assert parsed["nextCursor"] is None
+
+
+def test_pending_mentions_non_question_pending_requests(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#13: when no questions are pending but pendingRequestCount > 0, hint at approvals."""
+    server.tools["t3_pending_request"] = lambda _args: tool_result(
+        {"requestIds": []}, structured=False
+    )
+    server.tools["t3_thread_read"] = lambda _args: tool_result({
+        "thread": thread_state("running") | {"pendingRequestCount": 1},
+        "recentRuns": [],
+        "items": [],
+        "nextPosition": None,
+        "hasMore": False,
+    })
+    res = invoke(server, "pending", "t1")
+    assert res.exit_code == 0, res.output
+    assert "approval" in res.stdout.lower()
+    assert "pyt3 watch" in res.stdout
+
+
+def test_workflow_signal_and_start_key_validation(logged_in: Path, server: FakeMcpServer) -> None:
+    """#11: workflow signal uses runId+wait or workflow+channel (--value); start needs --key."""
+    server.tools["t3_workflow"] = lambda _args: tool_result({"delivery": "delivered"})
+
+    # start without --key must fail before calling server
+    no_key = invoke(server, "workflow", "start", "deploy")
+    assert no_key.exit_code != 0
+    assert not any(name == "t3_workflow" for name, _ in server.calls)
+
+    # signal by RUN_ID WAIT sends `wait`, not `channel`
+    by_run = invoke(server, "workflow", "signal", "wf-1", "approval", "--value", '{"ok": true}')
+    assert by_run.exit_code == 0, by_run.output
+    assert server.calls[-1] == (
+        "t3_workflow",
+        {"action": "signal", "runId": "wf-1", "wait": "approval", "value": {"ok": True}},
+    )
+
+    # signal by --workflow and --channel
+    by_channel = invoke(
+        server,
+        "workflow",
+        "signal",
+        "--workflow",
+        "deploy",
+        "--channel",
+        "release",
+        "--value",
+        '"v1"',
+    )
+    assert by_channel.exit_code == 0, by_channel.output
+    assert server.calls[-1] == (
+        "t3_workflow",
+        {"action": "signal", "workflow": "deploy", "channel": "release", "value": "v1"},
+    )
+
+    # mixed addressing or missing --value is rejected
+    mixed = invoke(
+        server,
+        "workflow",
+        "signal",
+        "wf-1",
+        "approval",
+        "--workflow",
+        "deploy",
+        "--channel",
+        "release",
+        "--value",
+        "true",
+    )
+    assert mixed.exit_code != 0
+    missing_val = invoke(server, "workflow", "signal", "wf-1", "approval")
+    assert missing_val.exit_code != 0
+
+
+def test_mcp_set_validates_keys_disabled_and_flag_combinations(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#16: mcp set applies --disabled on JSON, rejects unknown keys and conflicting flags."""
+    server.tools["t3_mcp_server_update"] = lambda args: tool_result({
+        "servers": {} if args["server"] is None else {args["name"]: args["server"]}
+    })
+
+    # --disabled applies on top of JSON spec
+    res = invoke(server, "mcp", "set", "docs", '{"command": "npx"}', "--disabled")
+    assert res.exit_code == 0, res.output
+    assert server.calls[-1][1]["server"] == {"command": "npx", "enabled": False}
+
+    # unknown keys like "disabled" or "cwd" are rejected
+    bad_key = invoke(server, "mcp", "set", "docs", '{"command": "npx", "disabled": true}')
+    assert bad_key.exit_code == 1
+    assert "disabled" in bad_key.stderr
+
+    # conflicting flags with JSON or --url + --command are rejected
+    conflict_json = invoke(
+        server, "mcp", "set", "docs", '{"command": "npx"}', "--url", "https://example.com"
+    )
+    assert conflict_json.exit_code == 1
+    conflict_flags = invoke(
+        server, "mcp", "set", "docs", "--url", "https://example.com", "--command", "npx"
+    )
+    assert conflict_flags.exit_code == 1
+
+
+def test_invalid_values_report_clean_error_not_traceback(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#17: out-of-range options and pydantic ValidationError never show a Python traceback."""
+    for args in (
+        ("schedule", "create", "p1", "check", "--every", "30"),
+        ("schedule", "create", "p1", "check", "--at", "09:00", "--weekday", "7"),
+        ("mcp", "set", "docs", '{"command": "npx", "args": "not-a-list"}'),
+        ("start", "p1", "x" * 120_001),
+    ):
+        res = invoke(server, *args)
+        assert res.exit_code != 0
+        assert res.exception is None or isinstance(res.exception, SystemExit)
+
+
+def test_threads_search_and_workflow_filters(logged_in: Path, server: FakeMcpServer) -> None:
+    """#19: refuse --search with unsupported flags; filter workflow list and questions in CLI."""
+    for flag in (("--status", "failed"), ("--archived",), ("--all",)):
+        bad = invoke(server, "threads", "--search", "foo", *flag)
+        assert bad.exit_code == 1
+        assert "--search" in bad.stderr
+
+    wf_a = {
+        "runId": "wf-1",
+        "workflow": "deploy",
+        "version": 1,
+        "title": "Deploy",
+        "status": "running",
+        "detail": None,
+        "result": None,
+        "pauses": 0,
+        "retired": False,
+        "resumesAt": None,
+        "parentRunId": None,
+        "parentStep": None,
+        "startedAt": NOW,
+        "updatedAt": NOW,
+        "endedAt": None,
+    }
+    wf_b = wf_a | {"runId": "wf-2", "workflow": "triage", "title": "Triage"}
+    q1 = {"runId": "wf-1", "name": "approve", "request": {}, "askedAt": NOW, "thread": None}
+    q2 = {"runId": "wf-2", "name": "confirm", "request": {}, "askedAt": NOW, "thread": None}
+    server.tools["t3_workflow"] = lambda args: tool_result(
+        {"runs": [wf_a, wf_b]} if args["action"] == "list" else {"questions": [q1, q2]}
+    )
+
+    listed = invoke(server, "workflow", "list", "--workflow", "deploy", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert [r["runId"] for r in json.loads(listed.stdout)["runs"]] == ["wf-1"]
+
+    questions = invoke(server, "workflow", "questions", "--run", "wf-2", "--json")
+    assert questions.exit_code == 0, questions.output
+    assert [q["runId"] for q in json.loads(questions.stdout)["questions"]] == ["wf-2"]
+
+
+def test_piped_cp1252_streams_reconfigure_to_utf8(
+    logged_in: Path, server: FakeMcpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#31: non-tty cp1252 streams are switched to UTF-8 so emoji output and UTF-8 stdin work."""
+    import io
+    import sys
+
+    from pyt3client.cli.app import _ensure_utf8_streams
+
+    in_buf = io.BytesIO("Prüfe das 🚀".encode())
+    out_buf = io.BytesIO()
+    err_buf = io.BytesIO()
+    fake_in = io.TextIOWrapper(in_buf, encoding="cp1252")
+    fake_out = io.TextIOWrapper(out_buf, encoding="cp1252", newline="\n")
+    fake_err = io.TextIOWrapper(err_buf, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdin", fake_in)
+    monkeypatch.setattr(sys, "stdout", fake_out)
+    monkeypatch.setattr(sys, "stderr", fake_err)
+
+    _ensure_utf8_streams()
+
+    assert fake_in.read() == "Prüfe das 🚀"
+    fake_out.write("Done ✅ → 🚀\n")
+    fake_out.flush()
+    assert out_buf.getvalue().decode("utf-8") == "Done ✅ → 🚀\n"
+
+
+def test_login_and_login_native_do_not_silently_overwrite_other_environment(
+    config_home: Path,
+) -> None:
+    """#14: two servers with the same label keep separate aliases and don't mix MCP/native."""
+
+    class _MultiEnvServer:
+        def __init__(self) -> None:
+            self.servers = {
+                "a.test": FakeOAuthServer(
+                    base_url="http://a.test", environment_id="env-a", label="box"
+                ),
+                "b.test": FakeOAuthServer(
+                    base_url="http://b.test", environment_id="env-b", label="box"
+                ),
+                "b-alt.test": FakeOAuthServer(
+                    base_url="http://b-alt.test", environment_id="env-b", label="box"
+                ),
+                "c.test": FakeOAuthServer(
+                    base_url="http://c.test", environment_id="env-c", label="box"
+                ),
+            }
+
+        def handle(self, request: httpx2.Request) -> httpx2.Response:
+            oauth = self.servers[request.url.host]
+            if request.url.path == "/oauth/token":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "access_token": f"native-{oauth.environment_id}",
+                        "expires_in": 3600,
+                        "scope": "orchestration:read",
+                    },
+                )
+            return oauth.handle(request)
+
+    multi = _MultiEnvServer()
+    runtime = Runtime(transport=httpx2.MockTransport(multi.handle))
+
+    # Sign in to server A -> gets alias "box"
+    r1 = CliRunner().invoke(app, ["login", "http://a.test", "PLAINCODE"], obj=runtime)
+    assert r1.exit_code == 0, r1.output
+    assert "Signed in to box " in r1.stdout
+
+    # Sign in to server B (same label "box", different environmentId) -> must NOT overwrite "box"
+    r2 = CliRunner().invoke(app, ["login", "http://b.test", "PLAINCODE"], obj=runtime)
+    assert r2.exit_code == 0, r2.output
+    assert "Signed in to box-2 " in r2.stdout
+    saved = store.load()
+    assert saved["box"].environment_id == "env-a"
+    assert saved["box-2"].environment_id == "env-b"
+
+    # Re-signing in to server A updates "box" in place
+    r3 = CliRunner().invoke(app, ["login", "http://a.test", "PLAINCODE"], obj=runtime)
+    assert r3.exit_code == 0, r3.output
+    assert "Signed in to box " in r3.stdout
+    assert set(store.load()) == {"box", "box-2"}
+
+    # login-native for server B via a different URL still matches "box-2" by environment_id
+    rn_b = CliRunner().invoke(app, ["login-native", "http://b-alt.test", "TOK"], obj=runtime)
+    assert rn_b.exit_code == 0, rn_b.output
+    assert "Signed in natively to box-2 " in rn_b.stdout
+    assert store.load_native()["box-2"].environment_id == "env-b"
+
+    # login-native for server C (same label "box", no MCP sign-in) must NOT land on "box"
+    rn_c = CliRunner().invoke(app, ["login-native", "http://c.test", "TOK"], obj=runtime)
+    assert rn_c.exit_code == 0, rn_c.output
+    assert "Signed in natively to box-3 " in rn_c.stdout
+    assert "box" not in store.load_native()
+    assert store.load_native()["box-3"].environment_id == "env-c"
+
+    # Explicit --name on a different environment warns on stderr about replacing
+    r_overwrite = CliRunner().invoke(
+        app, ["login", "http://c.test", "PLAINCODE", "--name", "box"], obj=runtime
+    )
+    assert r_overwrite.exit_code == 0, r_overwrite.output
+    assert "replaced" in r_overwrite.stderr.lower()
+    assert store.load()["box"].environment_id == "env-c"
+
+
+def test_login_without_name_keeps_named_and_other_sign_ins(config_home: Path) -> None:
+    def login(host: str, *options: str) -> str:
+        url = f"http://{host}.test"
+        oauth = FakeOAuthServer(base_url=url, environment_id=f"env-{host}", label="box")
+        runtime = Runtime(transport=httpx2.MockTransport(oauth.handle))
+        result = CliRunner().invoke(
+            app, ["login", url, "PLAINCODE", "--json", *options], obj=runtime
+        )
+        assert result.exit_code == 0, result.output
+        alias: str = json.loads(result.stdout)["alias"]
+        return alias
+
+    # A second sign-in for the same environment, with less access.
+    assert login("a", "--name", "a-readonly", "--access", "read-only") == "a-readonly"
+    assert login("a") == "box"
+    assert login("a") == "box"
+    assert store.load()["a-readonly"].access == "read-only"
+
+    # An older version could save the native token of b under the alias of a.
+    store.update_native(
+        "box",
+        T3NativeCredentials(
+            base_url="http://b.test",
+            access_token=SecretStr("native-b"),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+            scopes=(),
+        ),
+    )
+    assert login("b") == "box-2"
+    assert store.load()["box"].environment_id == "env-a"

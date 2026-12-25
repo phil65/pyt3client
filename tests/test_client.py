@@ -405,6 +405,34 @@ async def test_wait_for_thread_keeps_caller_run_id_across_chunks(
     assert [c["runId"] for c in wait_calls] == ["r-mine", "r-mine"]
 
 
+async def test_wait_for_thread_retries_its_first_request_within_the_timeout(
+    fake_server: FakeMcpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session is open, so the server is there; the repeated wait ends with the timeout."""
+    import httpx2
+
+    monkeypatch.setattr("pyt3client.client.WAIT_RETRY_DELAY_SECONDS", 0.3)
+    lost = False
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal lost
+        if b"tools/call" in request.content and not lost:
+            lost = True
+            raise httpx2.RemoteProtocolError("server restarted", request=request)
+        return fake_server.handle(request)
+
+    fake_server.tools["t3_thread_wait"] = lambda _args: tool_result({
+        "threadId": "t1",
+        "runId": "r1",
+        "status": "completed",
+        "timedOut": False,
+    })
+    async with make_client(httpx2.AsyncClient(transport=httpx2.MockTransport(handle))) as t3:
+        result = await t3.wait_for_thread("t1", timeout=1)
+    assert result.status == "completed"
+    assert fake_server.calls[-1][1]["timeoutMs"] <= 700
+
+
 async def test_wait_for_thread_retries_transient_drop_after_answering(
     fake_server: FakeMcpServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
