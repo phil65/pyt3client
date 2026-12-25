@@ -1,7 +1,7 @@
 """Thread driving, live native streaming/approvals, and `pyt3 thread` management commands."""
 
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 import json
 import re
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -41,6 +41,7 @@ from pyt3client.models.tools import (
     THREAD_LAUNCH,
     THREAD_LIST,
     THREAD_ORGANIZE,
+    THREAD_READ,
     THREAD_SEARCH,
     THREAD_SEND,
     THREAD_TRANSFER,
@@ -56,6 +57,7 @@ from pyt3client.models.tools import (
     ThreadLaunchInputWorkspaceStrategy,
     ThreadListInput,
     ThreadOrganizeInput,
+    ThreadReadInput,
     ThreadSearchInput,
     ThreadSendInput,
     ThreadTransferInput,
@@ -402,7 +404,7 @@ def register(app: typer.Typer) -> None:
         search: Annotated[
             str | None, typer.Option(help="Search titles, branches, PRs and messages instead.")
         ] = None,
-        limit: Annotated[int, typer.Option(min=1, max=100)] = 50,
+        limit: Annotated[int, typer.Option(min=1)] = 50,
         as_json: JsonFlag = False,
     ) -> None:
         """List threads, newest first, or search them."""
@@ -425,18 +427,40 @@ def register(app: typer.Typer) -> None:
                     snippet = f"  {match.snippet}" if match.snippet else ""
                     typer.echo(f"{match.thread_id}\t{match.title}\t[{match.source}]{snippet}")
                 return EXIT_OK
-            params = ThreadListInput(limit=limit)
-            if project_id is None:
-                params.all_projects = True
-            else:
-                params.project_id = project_id
-            if all_threads:
-                params.include_subagents = True
-            if status:
-                params.statuses = list(status)
-            if archived:
-                params.archived = True
-            listed = await t3.call(THREAD_LIST, params)
+            collected = []
+            cursor: int | None = None
+            last_page = None
+            while len(collected) < limit:
+                remaining = limit - len(collected)
+                params = ThreadListInput(limit=min(remaining, 100))
+                if project_id is None:
+                    params.all_projects = True
+                else:
+                    params.project_id = project_id
+                if all_threads:
+                    params.include_subagents = True
+                if status:
+                    params.statuses = list(status)
+                if archived:
+                    params.archived = True
+                if cursor is not None:
+                    params.cursor = cursor
+                page = await t3.call(THREAD_LIST, params)
+                last_page = page
+                collected.extend(page.threads)
+                if page.next_cursor is None or not page.threads or page.next_cursor == cursor:
+                    break
+                cursor = page.next_cursor
+            assert last_page is not None
+            threads_page = collected[:limit]
+            listed = last_page.model_copy(
+                update={
+                    "threads": threads_page,
+                    "next_cursor": None
+                    if len(threads_page) >= last_page.total
+                    else last_page.next_cursor,
+                }
+            )
             if as_json:
                 echo_json(listed)
                 return EXIT_OK
@@ -718,7 +742,17 @@ def register(app: typer.Typer) -> None:
                 echo_json(requests)
                 return EXIT_OK
             if not requests:
-                typer.echo("No pending questions.")
+                read = await t3.call(
+                    THREAD_READ, ThreadReadInput(thread_id=thread, limit=1, run_limit=1)
+                )
+                count = read.thread.pending_request_count
+                if count > 0:
+                    typer.echo(
+                        f"No pending questions (but {count} pending request(s), likely approval(s);"
+                        f" run `pyt3 watch {thread}` to get the id for `pyt3 approve`)."
+                    )
+                else:
+                    typer.echo("No pending questions.")
             for request in requests:
                 _print_request(request)
             return EXIT_OK
@@ -792,6 +826,7 @@ def register(app: typer.Typer) -> None:
                     continue
                 if isinstance(item, ThreadSnapshot):
                     typer.echo(f"[snapshot seq={item.snapshot_sequence}]")
+                    _echo_snapshot_approvals(item.projection)
                     continue
                 if not isinstance(item, ThreadEvent):
                     continue
@@ -809,7 +844,7 @@ def register(app: typer.Typer) -> None:
                     typer.echo(f"[run {run.id}] {run.status}")
             return EXIT_OK
 
-        run_native(ctx, go)
+        run_native(ctx, go, interrupt_exit_code=EXIT_OK)
 
     @app.command(rich_help_panel="Live Native RPC")
     def approve(
@@ -976,12 +1011,37 @@ def register(app: typer.Typer) -> None:
                     f"{chosen.label} needs a project",
                     hint=f"pass --project: {_describe_option(chosen)}",
                 )
-            handoff = await t3.start_handoff(thread, chosen.environment_id, project_id=project_id)
+            handoff: ThreadHandoff | None = None
             outcome = "started"
-            if wait and handoff.state not in ("departed", "failed"):
-                handoff, outcome = await _follow_handoff(
-                    t3, thread, handoff, timeout, quiet=as_json
+            if wait:
+                handoff, outcome = await _start_and_follow_handoff(
+                    t3,
+                    thread,
+                    chosen.environment_id,
+                    chosen.label,
+                    project_id,
+                    timeout,
+                    quiet=as_json,
                 )
+            else:
+                try:
+                    async with asyncio.timeout(timeout):
+                        handoff = await t3.start_handoff(
+                            thread, chosen.environment_id, project_id=project_id
+                        )
+                except TimeoutError:
+                    outcome = "timeout"
+            if handoff is None:
+                if as_json:
+                    echo_json({
+                        "environmentId": chosen.environment_id,
+                        "label": chosen.label,
+                        "outcome": outcome,
+                    })
+                else:
+                    typer.echo(f"Move to {chosen.label} timed out.", err=True)
+                    typer.echo("The move continues on the server.", err=True)
+                return EXIT_TIMEOUT
             if as_json:
                 echo_json({**_dump_handoff(handoff), "outcome": outcome})
             elif handoff.state == "departed":
@@ -994,13 +1054,69 @@ def register(app: typer.Typer) -> None:
                 typer.echo(
                     f"Move to {handoff.label} {handoff.state} (handoff {handoff.handoff_id})."
                 )
+                if outcome == "timeout":
+                    typer.echo("The move continues on the server.", err=True)
             if handoff.state == "failed" or outcome in ("cancelled", "removed", "closed"):
                 return EXIT_FAILED
             if outcome == "timeout":
                 return EXIT_TIMEOUT
             return EXIT_OK
 
-        run_native(ctx, go)
+        run_native(
+            ctx,
+            go,
+            interrupt_note="Interrupted; the move continues on the server."
+            if machine is not None
+            else None,
+        )
+
+
+def _echo_snapshot_approvals(projection: dict[str, JsonValue]) -> None:
+    """Print any approval requests already waiting in a thread's initial snapshot."""
+    raw_requests = projection.get("runtimeRequests")
+    request_status: dict[str, str] = {}
+    if isinstance(raw_requests, list):
+        for req in raw_requests:
+            if isinstance(req, dict):
+                req_id = req.get("id")
+                req_state = req.get("status")
+                if isinstance(req_id, str) and isinstance(req_state, str):
+                    request_status[req_id] = req_state
+
+    printed_ids: set[str] = set()
+    raw_items = projection.get("turnItems")
+    if isinstance(raw_items, list):
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") != "approval_request" or entry.get("status") != "waiting":
+                continue
+            req_id = entry.get("requestId")
+            if (
+                isinstance(req_id, str)
+                and req_id in request_status
+                and request_status[req_id] != "pending"
+            ):
+                continue
+            if isinstance(req_id, str):
+                printed_ids.add(req_id)
+            typer.echo(
+                f"[approval {entry.get('status')}] id={req_id}"
+                f" kind={entry.get('requestKind')} {entry.get('prompt') or ''}"
+            )
+
+    if isinstance(raw_requests, list):
+        for req in raw_requests:
+            if not isinstance(req, dict) or req.get("status") != "pending":
+                continue
+            req_id = req.get("id")
+            if (
+                not isinstance(req_id, str)
+                or req_id in printed_ids
+                or req.get("kind") == "user_input"
+            ):
+                continue
+            typer.echo(f"[approval waiting] id={req_id} kind={req.get('kind')} ")
 
 
 def _echo_streamed_text(item: TurnItem, printed: dict[str, int], ended: set[str]) -> None:
@@ -1050,49 +1166,114 @@ def _pick_option(options: list[HandoffOption], machine: str) -> HandoffOption:
     return matches[0]
 
 
-async def _follow_handoff(
+async def _start_and_follow_handoff(
     t3: T3NativeClient,
     thread_id: str,
-    handoff: ThreadHandoff,
+    environment_id: str,
+    label: str,
+    project_id: str | None,
     timeout: float | None,
     *,
     quiet: bool,
-) -> tuple[ThreadHandoff, str]:
-    """Follow the shell stream until this move ends.
+) -> tuple[ThreadHandoff | None, str]:
+    """Subscribe to the shell stream, start the move, and follow it within `timeout`.
 
-    Returns the last state seen and how the wait ended: `done` (departed or failed),
-    `cancelled` (the thread lost its handoff), `removed` (the thread was deleted),
-    `closed` (the stream ended) or `timeout`.
+    Subscribing first lets us print `[departing]` progress while a blocking
+    `threadHandoff.start` call is still in flight, and ensures `timeout` covers
+    both the RPC call and any subsequent shell follow-up.
     """
     from pyt3client.native.models import ShellSnapshot, ShellThreadRemoved, ShellThreadUpdated
 
+    handoff: ThreadHandoff | None = None
     seen = False
+    reported_state: str | None = None
+
+    def process_shell_item(item: object) -> tuple[ThreadHandoff | None, str | None]:
+        nonlocal handoff, seen, reported_state
+        if isinstance(item, ShellThreadRemoved) and item.thread_id == thread_id:
+            return handoff, "removed"
+        if isinstance(item, ShellSnapshot):
+            threads = item.snapshot.threads
+        elif isinstance(item, ShellThreadUpdated):
+            threads = [item.thread]
+        else:
+            return handoff, None
+        for shell in threads:
+            if shell.id != thread_id:
+                continue
+            update = shell.handoff
+            if handoff is None:
+                # Before start_handoff returns, only surface departing progress for this target.
+                if (
+                    update is not None
+                    and update.environment_id == environment_id
+                    and update.state == "departing"
+                    and reported_state != "departing"
+                ):
+                    reported_state = "departing"
+                    if not quiet:
+                        typer.echo(f"[{update.state}] {update.label or label}", err=True)
+                continue
+            if update is None or update.handoff_id != handoff.handoff_id:
+                if seen:
+                    return handoff, "cancelled"
+                continue
+            seen = True
+            if not quiet and update.state not in (handoff.state, reported_state):
+                typer.echo(f"[{update.state}] {update.label}", err=True)
+            reported_state = update.state
+            handoff = update
+        if handoff is not None and handoff.state in ("departed", "failed"):
+            return handoff, "done"
+        return handoff, None
+
     try:
-        async with asyncio.timeout(timeout):
-            async with aclosing(t3.subscribe_shell()) as stream:
-                async for item in stream:
-                    if isinstance(item, ShellThreadRemoved) and item.thread_id == thread_id:
-                        return handoff, "removed"
-                    if isinstance(item, ShellSnapshot):
-                        threads = item.snapshot.threads
-                    elif isinstance(item, ShellThreadUpdated):
-                        threads = [item.thread]
-                    else:
-                        continue
-                    for shell in threads:
-                        if shell.id != thread_id:
-                            continue
-                        update = shell.handoff
-                        if update is None or update.handoff_id != handoff.handoff_id:
-                            if seen:
-                                return handoff, "cancelled"
-                            continue
-                        seen = True
-                        if not quiet and update.state != handoff.state:
-                            typer.echo(f"[{update.state}] {update.label}", err=True)
-                        handoff = update
-                    if handoff.state in ("departed", "failed"):
-                        return handoff, "done"
+        async with aclosing(t3.subscribe_shell()) as stream:
+            start_task: asyncio.Task[ThreadHandoff] | None = None
+            next_task: asyncio.Task[object] | None = None
+            try:
+                async with asyncio.timeout(timeout):
+                    start_task = asyncio.create_task(
+                        t3.start_handoff(thread_id, environment_id, project_id=project_id)
+                    )
+                    stream_ended = False
+                    while True:
+                        if next_task is None and not stream_ended:
+                            next_task = asyncio.create_task(anext(stream))
+                        waitables: set[asyncio.Task[object]] = set()
+                        if start_task is not None:
+                            waitables.add(start_task)
+                        if next_task is not None:
+                            waitables.add(next_task)
+                        if not waitables:
+                            return handoff, "closed"
+                        done, _ = await asyncio.wait(waitables, return_when=asyncio.FIRST_COMPLETED)
+                        if start_task is not None and start_task in done:
+                            handoff = start_task.result()
+                            start_task = None
+                            if handoff.state in ("departed", "failed"):
+                                return handoff, "done"
+                            if stream_ended:
+                                return handoff, "closed"
+                        if next_task is not None and next_task in done:
+                            try:
+                                item = next_task.result()
+                            except StopAsyncIteration:
+                                next_task = None
+                                stream_ended = True
+                                if start_task is None:
+                                    return handoff, "closed"
+                                continue
+                            next_task = None
+                            current, outcome = process_shell_item(item)
+                            if outcome is not None:
+                                return current, outcome
+            finally:
+                for task in (start_task, next_task):
+                    if task is not None:
+                        if not task.done():
+                            task.cancel()
+                        with suppress(BaseException):
+                            await task
     except TimeoutError:
         return handoff, "timeout"
-    return handoff, "closed"

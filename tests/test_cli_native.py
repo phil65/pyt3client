@@ -302,3 +302,110 @@ def test_watch_prints_each_message_once_and_ends_its_line(native: type[FakeNativ
     result = CliRunner().invoke(app, ["watch", "t1"])
     assert result.exit_code == 0, result.output
     assert result.output == "[assistant] Hello\n[run r1] completed\n"
+
+
+def test_watch_prints_pending_approval_from_initial_snapshot(
+    native: type[FakeNativeClient],
+) -> None:
+    """#13: already-pending approvals in the snapshot are printed with their request id."""
+    native.thread = [
+        {
+            "kind": "snapshot",
+            "snapshotSequence": 4,
+            "projection": {
+                "runtimeRequests": [
+                    {"id": "req-old", "kind": "command", "status": "resolved"},
+                    {"id": "req-42", "kind": "command", "status": "pending"},
+                ],
+                "turnItems": [
+                    {
+                        "id": "i1",
+                        "threadId": "t1",
+                        "type": "approval_request",
+                        "status": "waiting",
+                        "requestId": "req-old",
+                        "requestKind": "command",
+                        "prompt": "old",
+                    },
+                    {
+                        "id": "i2",
+                        "threadId": "t1",
+                        "type": "approval_request",
+                        "status": "waiting",
+                        "requestId": "req-42",
+                        "requestKind": "command",
+                        "prompt": "git push",
+                    },
+                ],
+            },
+        }
+    ]
+    result = CliRunner().invoke(app, ["watch", "t1"])
+    assert result.exit_code == 0, result.output
+    assert "[snapshot seq=4]" in result.stdout
+    assert "[approval waiting] id=req-42 kind=command git push" in result.stdout
+    assert "req-old" not in result.stdout
+
+
+def test_sigint_exits_130_for_move_and_0_for_watch(
+    native: type[FakeNativeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#18: Ctrl-C exits 0 for watch, but 130 for move and other native commands."""
+
+    async def interrupt_move(
+        self: FakeNativeClient,
+        thread_id: str,
+        environment_id: str,
+        *,
+        project_id: str | None = None,
+    ) -> ThreadHandoff:
+        raise KeyboardInterrupt
+
+    async def interrupt_watch(
+        self: FakeNativeClient, thread_id: str, *, after_sequence: int | None = None
+    ) -> AsyncGenerator[ThreadStreamItem]:
+        raise KeyboardInterrupt
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(FakeNativeClient, "start_handoff", interrupt_move)
+    monkeypatch.setattr(FakeNativeClient, "subscribe_thread", interrupt_watch)
+
+    moved = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait"])
+    assert moved.exit_code == 130
+    assert "continues on the server" in moved.stderr
+
+    watched = CliRunner().invoke(app, ["watch", "t1"])
+    assert watched.exit_code == 0
+
+
+def test_move_timeout_bounds_blocking_start_handoff_and_streams_progress(
+    native: type[FakeNativeClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#20: --timeout bounds blocking start_handoff (exit 3) and --wait shows departing progress."""
+
+    async def slow_start(
+        self: FakeNativeClient,
+        thread_id: str,
+        environment_id: str,
+        *,
+        project_id: str | None = None,
+    ) -> ThreadHandoff:
+        await asyncio.sleep(5)
+        return ThreadHandoff(
+            state="departed",
+            handoff_id="h1",
+            environment_id=environment_id,
+            label="VPS",
+            thread_id="t9",
+        )
+
+    monkeypatch.setattr(FakeNativeClient, "start_handoff", slow_start)
+    native.shell = [_updated({**PENDING, "state": "departing"})]
+
+    timed_out = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait", "--timeout", "0.15"])
+    assert timed_out.exit_code == 3, timed_out.output
+    assert "[departing] VPS" in timed_out.stderr
+    assert "continues on the server" in timed_out.stderr
+
+    no_wait_timeout = CliRunner().invoke(app, ["move", "t1", "env-vps", "--timeout", "0.1"])
+    assert no_wait_timeout.exit_code == 3, no_wait_timeout.output

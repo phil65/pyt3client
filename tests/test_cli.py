@@ -1002,6 +1002,52 @@ def test_wait_exits_2_when_pending_request_blocks_running_run(
 ) -> None:
     """#8: exit code 2 is returned when pendingRequestCount > 0 even while status is running."""
     server.tools["t3_thread_wait"] = waited("running", timed_out=True)
+
+
+def test_threads_follows_pagination_and_accepts_limit_above_100(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#29: `pyt3 threads` follows nextCursor across byte-capped pages and allows --limit > 100."""
+    all_rows = [
+        thread_state("idle") | {"threadId": f"t{i}", "title": f"Thread {i}"} for i in range(130)
+    ]
+
+    def list_paged(args: dict[str, Any]) -> dict[str, Any]:
+        # Simulate the server's 30 KB byte cap (~32 rows per page) regardless of limit.
+        assert args["limit"] <= 100
+        start = args.get("cursor") or 0
+        page_size = min(args["limit"], 32)
+        chunk = all_rows[start : start + page_size]
+        next_cursor = start + len(chunk) if start + len(chunk) < len(all_rows) else None
+        return tool_result({
+            "projectId": None,
+            "currentThreadId": None,
+            "threads": chunk,
+            "nextCursor": next_cursor,
+            "total": len(all_rows),
+        })
+
+    server.tools["t3_thread_list"] = list_paged
+
+    default_res = invoke(server, "threads")
+    assert default_res.exit_code == 0, default_res.output
+    assert len(default_res.stdout.splitlines()) == 50
+    assert "80 more" in default_res.stderr
+
+    all_res = invoke(server, "threads", "--limit", "200", "--json")
+    assert all_res.exit_code == 0, all_res.output
+    parsed = json.loads(all_res.stdout)
+    assert len(parsed["threads"]) == 130
+    assert parsed["nextCursor"] is None
+
+
+def test_pending_mentions_non_question_pending_requests(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#13: when no questions are pending but pendingRequestCount > 0, hint at approvals."""
+    server.tools["t3_pending_request"] = lambda _args: tool_result(
+        {"requestIds": []}, structured=False
+    )
     server.tools["t3_thread_read"] = lambda _args: tool_result({
         "thread": thread_state("running") | {"pendingRequestCount": 1},
         "recentRuns": [],
@@ -1117,3 +1163,9 @@ def test_wait_with_output_schema_exits_1_when_completed_without_output(
     assert res.exit_code == 1, res.output
     assert "PONG" in res.stdout
     assert "completed without the requested output" in res.stderr
+
+
+    res = invoke(server, "pending", "t1")
+    assert res.exit_code == 0, res.output
+    assert "approval" in res.stdout.lower()
+    assert "pyt3 watch" in res.stdout
