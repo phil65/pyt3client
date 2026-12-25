@@ -253,6 +253,15 @@ async def test_websocket_url_carries_a_fresh_ticket() -> None:
             await websocket_url("http://t3.test", "mcp-token", http_client=http)
 
 
+async def test_scheme_of_the_address_in_any_case() -> None:
+    async with httpx2.AsyncClient(transport=_auth_transport([])) as http:
+        credentials = await sign_in_native("HTTPS://t3.test/", "GOOD", http_client=http)
+        url = await websocket_url("Https://t3.test", "bearer-1", http_client=http)
+    assert credentials.base_url == "https://t3.test"
+    assert url.startswith("wss://t3.test/ws?")
+    assert T3NativeClient("HTTP://t3.test/mcp", "token").base_url == "http://t3.test"
+
+
 async def test_client_subscribes_and_answers_approvals() -> None:
     async def script(connection: ServerConnection, receive: Any) -> None:
         subscribe = await receive()

@@ -91,7 +91,8 @@ _UNSET: Literal[_Unset.TOKEN] = _Unset.TOKEN
 
 
 def _origin(base_url: str) -> str:
-    return base_url.rstrip("/").removesuffix("/mcp")
+    scheme, separator, rest = base_url.rstrip("/").removesuffix("/mcp").partition("://")
+    return f"{scheme.lower()}{separator}{rest}"
 
 
 async def sign_in_native(
