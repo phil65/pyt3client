@@ -1338,3 +1338,82 @@ def test_piped_cp1252_streams_reconfigure_to_utf8(
     fake_out.write("Done ✅ → 🚀\n")
     fake_out.flush()
     assert out_buf.getvalue().decode("utf-8") == "Done ✅ → 🚀\n"
+
+
+def test_login_and_login_native_do_not_silently_overwrite_other_environment(
+    config_home: Path,
+) -> None:
+    """#14: two servers with the same label keep separate aliases and don't mix MCP/native."""
+
+    class _MultiEnvServer:
+        def __init__(self) -> None:
+            self.servers = {
+                "a.test": FakeOAuthServer(
+                    base_url="http://a.test", environment_id="env-a", label="box"
+                ),
+                "b.test": FakeOAuthServer(
+                    base_url="http://b.test", environment_id="env-b", label="box"
+                ),
+                "b-alt.test": FakeOAuthServer(
+                    base_url="http://b-alt.test", environment_id="env-b", label="box"
+                ),
+                "c.test": FakeOAuthServer(
+                    base_url="http://c.test", environment_id="env-c", label="box"
+                ),
+            }
+
+        def handle(self, request: httpx2.Request) -> httpx2.Response:
+            oauth = self.servers[request.url.host]
+            if request.url.path == "/oauth/token":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "access_token": f"native-{oauth.environment_id}",
+                        "expires_in": 3600,
+                        "scope": "orchestration:read",
+                    },
+                )
+            return oauth.handle(request)
+
+    multi = _MultiEnvServer()
+    runtime = Runtime(transport=httpx2.MockTransport(multi.handle))
+
+    # Sign in to server A -> gets alias "box"
+    r1 = CliRunner().invoke(app, ["login", "http://a.test", "PLAINCODE"], obj=runtime)
+    assert r1.exit_code == 0, r1.output
+    assert "Signed in to box " in r1.stdout
+
+    # Sign in to server B (same label "box", different environmentId) -> must NOT overwrite "box"
+    r2 = CliRunner().invoke(app, ["login", "http://b.test", "PLAINCODE"], obj=runtime)
+    assert r2.exit_code == 0, r2.output
+    assert "Signed in to box-2 " in r2.stdout
+    saved = store.load()
+    assert saved["box"].environment_id == "env-a"
+    assert saved["box-2"].environment_id == "env-b"
+
+    # Re-signing in to server A updates "box" in place
+    r3 = CliRunner().invoke(app, ["login", "http://a.test", "PLAINCODE"], obj=runtime)
+    assert r3.exit_code == 0, r3.output
+    assert "Signed in to box " in r3.stdout
+    assert set(store.load()) == {"box", "box-2"}
+
+    # login-native for server B via a different URL still matches "box-2" by environment_id
+    rn_b = CliRunner().invoke(app, ["login-native", "http://b-alt.test", "TOK"], obj=runtime)
+    assert rn_b.exit_code == 0, rn_b.output
+    assert "Signed in natively to box-2 " in rn_b.stdout
+    assert store.load_native()["box-2"].environment_id == "env-b"
+
+    # login-native for server C (same label "box", no MCP sign-in) must NOT land on "box"
+    rn_c = CliRunner().invoke(app, ["login-native", "http://c.test", "TOK"], obj=runtime)
+    assert rn_c.exit_code == 0, rn_c.output
+    assert "Signed in natively to box-3 " in rn_c.stdout
+    assert "box" not in store.load_native()
+    assert store.load_native()["box-3"].environment_id == "env-c"
+
+    # Explicit --name on a different environment warns on stderr about replacing
+    r_overwrite = CliRunner().invoke(
+        app, ["login", "http://c.test", "PLAINCODE", "--name", "box"], obj=runtime
+    )
+    assert r_overwrite.exit_code == 0, r_overwrite.output
+    assert "replaced" in r_overwrite.stderr.lower()
+    assert store.load()["box"].environment_id == "env-c"

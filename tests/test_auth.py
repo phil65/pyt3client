@@ -22,6 +22,9 @@ ENVIRONMENT_ID = "env-1"
 class FakeOAuthServer:
     """Validates each step the way apps/server/src/auth/McpOAuth.ts does."""
 
+    base_url: str = BASE
+    environment_id: str = ENVIRONMENT_ID
+    label: str = "test"
     valid_codes: set[str] = field(default_factory=lambda: {"PLAINCODE", "AUTO-23456789ABCD"})
     decisions: list[dict[str, Any]] = field(default_factory=list)
     revoked_tokens: list[str] = field(default_factory=list)
@@ -34,8 +37,8 @@ class FakeOAuthServer:
                 return httpx2.Response(
                     200,
                     json={
-                        "environmentId": ENVIRONMENT_ID,
-                        "label": "test",
+                        "environmentId": self.environment_id,
+                        "label": self.label,
                         "platform": {"os": "linux", "arch": "x64"},
                         "serverVersion": "test",
                         "capabilities": {"mcpApprovalCodes": True},
@@ -43,14 +46,14 @@ class FakeOAuthServer:
                 )
             case "GET", "/.well-known/oauth-authorization-server":
                 metadata: dict[str, Any] = {
-                    "issuer": BASE,
-                    "authorization_endpoint": f"{BASE}/oauth/mcp/authorize",
-                    "token_endpoint": f"{BASE}/oauth/mcp/token",
-                    "registration_endpoint": f"{BASE}/oauth/mcp/register",
+                    "issuer": self.base_url,
+                    "authorization_endpoint": f"{self.base_url}/oauth/mcp/authorize",
+                    "token_endpoint": f"{self.base_url}/oauth/mcp/token",
+                    "registration_endpoint": f"{self.base_url}/oauth/mcp/register",
                     "scopes_supported": ["orchestration:read", "orchestration:operate"],
                 }
                 if self.supports_revocation:
-                    metadata["revocation_endpoint"] = f"{BASE}/oauth/mcp/revoke"
+                    metadata["revocation_endpoint"] = f"{self.base_url}/oauth/mcp/revoke"
                 return httpx2.Response(200, json=metadata)
             case "POST", "/oauth/mcp/register":
                 body = json.loads(request.content)
@@ -68,7 +71,7 @@ class FakeOAuthServer:
                 self.decisions.append(body)
                 authorization, decision = body["authorization"], body["decision"]
                 assert authorization["code_challenge_method"] == "S256"
-                assert authorization["resource"] == f"{BASE}/mcp"
+                assert authorization["resource"] == f"{self.base_url}/mcp"
                 if decision["code"] not in self.valid_codes:
                     return httpx2.Response(
                         400,
