@@ -220,3 +220,57 @@ async def test_plain_text_result_is_returned_unchanged(
     }
     async with make_client(http_client) as t3:
         assert await t3.call_raw("t3_html_render", {}) == "Rendered."
+
+
+@pytest.mark.parametrize(("sse", "structured"), [(False, True), (True, True), (False, False)])
+async def test_mcp_result_with_lone_surrogate_is_scrubbed(sse: bool, structured: bool) -> None:
+    """#28: half an emoji in an MCP response does not fail decoding or UTF-8 encoding."""
+    import json
+
+    import httpx2
+
+    payload = {
+        "projectId": "done \ud83c",
+        "currentThreadId": None,
+        "threads": [],
+        "nextCursor": None,
+        "total": 0,
+    }
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "DELETE":
+            return httpx2.Response(200)
+        body = json.loads(request.content)
+        if "id" not in body:
+            return httpx2.Response(202)
+        if body["method"] == "initialize":
+            result: dict[str, Any] = {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "serverInfo": {"name": "T3 Code", "version": "test"},
+            }
+        else:
+            result = tool_result(payload, structured=structured)
+        message = {"jsonrpc": "2.0", "id": body["id"], "result": result}
+        # Node's JSON.stringify emits lone surrogates as ASCII \uXXXX escapes.
+        encoded = json.dumps(message, ensure_ascii=True)
+        headers = {"mcp-session-id": "s1"}
+        if sse:
+            return httpx2.Response(
+                200,
+                content=f"event: message\ndata: {encoded}\n\n".encode("ascii"),
+                headers={**headers, "content-type": "text/event-stream"},
+            )
+        return httpx2.Response(
+            200,
+            content=encoded.encode("ascii"),
+            headers={**headers, "content-type": "application/json"},
+        )
+
+    async with (
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http,
+        make_client(http) as t3,
+    ):
+        result = await t3.call(THREAD_LIST, ThreadListInput())
+    assert result.project_id == "done ?"
+    result.project_id.encode("utf-8")

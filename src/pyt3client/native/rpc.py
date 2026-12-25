@@ -112,7 +112,30 @@ class _Closed:
     error: T3RpcError
 
 
-type _Delivery = _Chunk | _Exit | _Closed
+@dataclass(frozen=True, slots=True)
+class _FrameError:
+    """One request received a frame that could not be decoded."""
+
+    error: T3RpcError
+
+
+type _Delivery = _Chunk | _Exit | _Closed | _FrameError
+
+
+def _scrub_surrogates(value: JsonValue) -> JsonValue:
+    """Replace lone UTF-16 surrogates (e.g. half an emoji from JS strings) with `?`."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, list):
+        return [_scrub_surrogates(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (
+                key if key.isascii() else key.encode("utf-8", errors="replace").decode("utf-8")
+            ): _scrub_surrogates(val)
+            for key, val in value.items()
+        }
+    return value
 
 
 def _failure_message(exit_failure: _ExitFailure) -> str:
@@ -194,7 +217,7 @@ class RpcSocket:
                         return value
                     case _Exit(exit=_ExitFailure() as failure):
                         raise T3RpcError(tag, _failure_message(failure), cause=_dump(failure))
-                    case _Closed(error=error):
+                    case _Closed(error=error) | _FrameError(error=error):
                         raise error
                     case _Chunk():
                         continue  # Not expected for a plain request
@@ -227,7 +250,7 @@ class RpcSocket:
                     case _Exit(exit=_ExitFailure() as failure):
                         ended = True
                         raise T3RpcError(tag, _failure_message(failure), cause=_dump(failure))
-                    case _Closed(error=error):
+                    case _Closed(error=error) | _FrameError(error=error):
                         ended = True
                         raise error
         finally:
@@ -277,9 +300,10 @@ class RpcSocket:
             async for raw in self._connection:
                 try:
                     frame = _SERVER_FRAME.validate_json(raw)
-                except ValidationError:
-                    logger.debug("Ignoring an unknown RPC frame: %s", str(raw)[:200])
-                    continue
+                except ValidationError as first_error:
+                    frame = self._recover_frame(raw, first_error)
+                    if frame is None:
+                        continue
                 match frame:
                     case _Chunk(request_id=request_id) | _Exit(request_id=request_id):
                         if queue := self._pending.get(str(request_id)):
@@ -301,6 +325,28 @@ class RpcSocket:
             self._closed = error
             for queue in self._pending.values():
                 queue.put_nowait(_Closed(error))
+
+    def _recover_frame(
+        self, raw: str | bytes, first_error: ValidationError
+    ) -> _Chunk | _Exit | _Defect | _ProtocolError | _Ping | _Pong | None:
+        """Retry decoding after scrubbing lone surrogates, or fail the matching request."""
+        try:
+            parsed: JsonValue = json.loads(raw)
+        except TypeError, ValueError:
+            logger.warning("Ignoring unreadable non-JSON RPC frame: %s", str(raw)[:200])
+            return None
+        try:
+            return _SERVER_FRAME.validate_python(_scrub_surrogates(parsed))
+        except ValidationError as error:
+            request_id = parsed.get("requestId") if isinstance(parsed, dict) else None
+            if request_id is not None and (queue := self._pending.get(str(request_id))):
+                logger.warning("Unreadable RPC frame for request %s: %s", request_id, error)
+                queue.put_nowait(
+                    _FrameError(T3RpcError("socket", f"unreadable RPC frame: {first_error}"))
+                )
+            else:
+                logger.debug("Ignoring an unknown RPC frame: %s", str(raw)[:200])
+            return None
 
     async def _keepalive(self) -> None:
         while self._closed is None:
