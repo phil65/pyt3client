@@ -772,9 +772,13 @@ def test_schedule_and_workflow_subcommands(logged_in: Path, server: FakeMcpServe
     assert wf_list.exit_code == 0, wf_list.output
     assert "wf-1" in wf_list.stdout
     assert (
-        invoke(server, "workflow", "start", "deploy", "--input", '{"env": "prod"}').exit_code == 0
+        invoke(
+            server, "workflow", "start", "deploy", "--key", "k1", "--input", '{"env": "prod"}'
+        ).exit_code
+        == 0
     )
     assert server.calls[-1][1]["input"] == {"env": "prod"}
+    assert server.calls[-1][1]["idempotencyKey"] == "k1"
 
 
 def test_pr_ci_and_issue_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
@@ -978,3 +982,168 @@ def test_project_clone_uses_long_read_timeout_and_accepts_override(
     assert custom.exit_code == 0, custom.output
     custom_req = server.requests[-2]
     assert custom_req.extensions["timeout"]["read"] == 900.0
+
+
+def test_workflow_signal_and_start_key_validation(logged_in: Path, server: FakeMcpServer) -> None:
+    """#11: workflow signal uses runId+wait or workflow+channel (--value); start needs --key."""
+    server.tools["t3_workflow"] = lambda _args: tool_result({"delivery": "delivered"})
+
+    # start without --key must fail before calling server
+    no_key = invoke(server, "workflow", "start", "deploy")
+    assert no_key.exit_code != 0
+    assert not any(name == "t3_workflow" for name, _ in server.calls)
+
+    # signal by RUN_ID WAIT sends `wait`, not `channel`
+    by_run = invoke(server, "workflow", "signal", "wf-1", "approval", "--value", '{"ok": true}')
+    assert by_run.exit_code == 0, by_run.output
+    assert server.calls[-1] == (
+        "t3_workflow",
+        {"action": "signal", "runId": "wf-1", "wait": "approval", "value": {"ok": True}},
+    )
+
+    # signal by --workflow and --channel
+    by_channel = invoke(
+        server,
+        "workflow",
+        "signal",
+        "--workflow",
+        "deploy",
+        "--channel",
+        "release",
+        "--value",
+        '"v1"',
+    )
+    assert by_channel.exit_code == 0, by_channel.output
+    assert server.calls[-1] == (
+        "t3_workflow",
+        {"action": "signal", "workflow": "deploy", "channel": "release", "value": "v1"},
+    )
+
+    # mixed addressing or missing --value is rejected
+    mixed = invoke(
+        server,
+        "workflow",
+        "signal",
+        "wf-1",
+        "approval",
+        "--workflow",
+        "deploy",
+        "--channel",
+        "release",
+        "--value",
+        "true",
+    )
+    assert mixed.exit_code != 0
+    missing_val = invoke(server, "workflow", "signal", "wf-1", "approval")
+    assert missing_val.exit_code != 0
+
+
+def test_mcp_set_validates_keys_disabled_and_flag_combinations(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#16: mcp set applies --disabled on JSON, rejects unknown keys and conflicting flags."""
+    server.tools["t3_mcp_server_update"] = lambda args: tool_result({
+        "servers": {} if args["server"] is None else {args["name"]: args["server"]}
+    })
+
+    # --disabled applies on top of JSON spec
+    res = invoke(server, "mcp", "set", "docs", '{"command": "npx"}', "--disabled")
+    assert res.exit_code == 0, res.output
+    assert server.calls[-1][1]["server"] == {"command": "npx", "enabled": False}
+
+    # unknown keys like "disabled" or "cwd" are rejected
+    bad_key = invoke(server, "mcp", "set", "docs", '{"command": "npx", "disabled": true}')
+    assert bad_key.exit_code == 1
+    assert "disabled" in bad_key.stderr
+
+    # conflicting flags with JSON or --url + --command are rejected
+    conflict_json = invoke(
+        server, "mcp", "set", "docs", '{"command": "npx"}', "--url", "https://example.com"
+    )
+    assert conflict_json.exit_code == 1
+    conflict_flags = invoke(
+        server, "mcp", "set", "docs", "--url", "https://example.com", "--command", "npx"
+    )
+    assert conflict_flags.exit_code == 1
+
+
+def test_invalid_values_report_clean_error_not_traceback(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#17: out-of-range options and pydantic ValidationError never show a Python traceback."""
+    for args in (
+        ("schedule", "create", "p1", "check", "--every", "30"),
+        ("schedule", "create", "p1", "check", "--at", "09:00", "--weekday", "7"),
+        ("mcp", "set", "docs", '{"command": "npx", "args": "not-a-list"}'),
+        ("start", "p1", "x" * 120_001),
+    ):
+        res = invoke(server, *args)
+        assert res.exit_code != 0
+        assert res.exception is None or isinstance(res.exception, SystemExit)
+
+
+def test_threads_search_and_workflow_filters(logged_in: Path, server: FakeMcpServer) -> None:
+    """#19: refuse --search with unsupported flags; filter workflow list and questions in CLI."""
+    for flag in (("--status", "failed"), ("--archived",), ("--all",)):
+        bad = invoke(server, "threads", "--search", "foo", *flag)
+        assert bad.exit_code == 1
+        assert "--search" in bad.stderr
+
+    wf_a = {
+        "runId": "wf-1",
+        "workflow": "deploy",
+        "version": 1,
+        "title": "Deploy",
+        "status": "running",
+        "detail": None,
+        "result": None,
+        "pauses": 0,
+        "retired": False,
+        "resumesAt": None,
+        "parentRunId": None,
+        "parentStep": None,
+        "startedAt": NOW,
+        "updatedAt": NOW,
+        "endedAt": None,
+    }
+    wf_b = wf_a | {"runId": "wf-2", "workflow": "triage", "title": "Triage"}
+    q1 = {"runId": "wf-1", "name": "approve", "request": {}, "askedAt": NOW, "thread": None}
+    q2 = {"runId": "wf-2", "name": "confirm", "request": {}, "askedAt": NOW, "thread": None}
+    server.tools["t3_workflow"] = lambda args: tool_result(
+        {"runs": [wf_a, wf_b]} if args["action"] == "list" else {"questions": [q1, q2]}
+    )
+
+    listed = invoke(server, "workflow", "list", "--workflow", "deploy", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert [r["runId"] for r in json.loads(listed.stdout)["runs"]] == ["wf-1"]
+
+    questions = invoke(server, "workflow", "questions", "--run", "wf-2", "--json")
+    assert questions.exit_code == 0, questions.output
+    assert [q["runId"] for q in json.loads(questions.stdout)["questions"]] == ["wf-2"]
+
+
+def test_piped_cp1252_streams_reconfigure_to_utf8(
+    logged_in: Path, server: FakeMcpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#31: non-tty cp1252 streams are switched to UTF-8 so emoji output and UTF-8 stdin work."""
+    import io
+    import sys
+
+    from pyt3client.cli.app import _ensure_utf8_streams
+
+    in_buf = io.BytesIO("Prüfe das 🚀".encode())
+    out_buf = io.BytesIO()
+    err_buf = io.BytesIO()
+    fake_in = io.TextIOWrapper(in_buf, encoding="cp1252")
+    fake_out = io.TextIOWrapper(out_buf, encoding="cp1252")
+    fake_err = io.TextIOWrapper(err_buf, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdin", fake_in)
+    monkeypatch.setattr(sys, "stdout", fake_out)
+    monkeypatch.setattr(sys, "stderr", fake_err)
+
+    _ensure_utf8_streams()
+
+    assert fake_in.read() == "Prüfe das 🚀"
+    fake_out.write("Done ✅ → 🚀\n")
+    fake_out.flush()
+    assert out_buf.getvalue().decode("utf-8") == "Done ✅ → 🚀\n"

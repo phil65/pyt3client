@@ -405,6 +405,8 @@ def register(app: typer.Typer) -> None:
         as_json: JsonFlag = False,
     ) -> None:
         """List threads, newest first, or search them."""
+        if search is not None and (status or archived or all_threads):
+            fail("--search cannot be combined with --status, --archived, or --all")
 
         async def go(t3: T3Client) -> int:
             project_id = await resolve_project(t3, project) if project else None

@@ -2,6 +2,8 @@
 
 from typing import TYPE_CHECKING, Annotated, Literal
 
+from pydantic import ValidationError
+from pydantic.alias_generators import to_camel
 import typer
 
 from pyt3client.cli._common import (
@@ -9,6 +11,7 @@ from pyt3client.cli._common import (
     JsonFlag,
     echo_json,
     fail,
+    fail_validation,
     option_value,
     read_json_object,
     resolve_project,
@@ -210,10 +213,25 @@ def mcp_set(
 ) -> None:
     """Add or update an agent MCP server (requires a full-access sign-in)."""
     if spec is not None:
-        server = McpServerUpdateInputServer.model_validate(
-            read_json_object(spec, label="MCP server config")
-        )
+        if url is not None or command is not None or arg:
+            fail("do not pass --url, --command or --arg together with a JSON spec")
+        raw = read_json_object(spec, label="MCP server config")
+        allowed_keys = {
+            key
+            for field in McpServerUpdateInputServer.model_fields
+            for key in (field, to_camel(field))
+        }
+        if unknown := sorted(set(raw) - allowed_keys):
+            fail(f"unknown key(s) in MCP server config: {', '.join(unknown)}")
+        try:
+            server = McpServerUpdateInputServer.model_validate(raw)
+        except ValidationError as error:
+            fail_validation(error)
+        if disabled:
+            server.enabled = False
     elif url is not None or command is not None:
+        if url is not None and (command is not None or arg):
+            fail("pass either --url or --command/--arg, not both")
         server = McpServerUpdateInputServer()
         if url is not None:
             server.url = url
