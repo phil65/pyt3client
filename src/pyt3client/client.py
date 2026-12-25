@@ -249,7 +249,8 @@ class T3Client:
             chunk = MAX_WAIT_CHUNK_SECONDS
             if deadline is not None:
                 chunk = min(chunk, max(deadline - time.monotonic(), 0.0))
-            params = ThreadWaitInput(thread_id=thread_id, timeout_ms=chunk * 1000)
+            # The server requires 1..45000 ms; a zero or sub-ms remainder still checks once.
+            params = ThreadWaitInput(thread_id=thread_id, timeout_ms=max(1, chunk * 1000))
             if run_id is not None:
                 params.run_id = run_id
             if until_delegated_work_settled:
