@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING, Annotated, Literal
 
+import httpx2
 import typer
 
 from pyt3client.cli._common import (
@@ -34,6 +35,9 @@ from pyt3client.models.tools import (
 if TYPE_CHECKING:
     from pyt3client.client import T3Client
 
+
+DEFAULT_CLONE_TIMEOUT_SECONDS = 3600.0
+"""Default read timeout for `pyt3 project clone` (git clone can take minutes)."""
 
 project_app = typer.Typer(
     name="project",
@@ -127,7 +131,7 @@ def project_create(
 @project_app.command("update")
 def project_update(
     ctx: typer.Context,
-    project: Annotated[str, typer.Argument(help="Project id or folder inside a project.")],
+    project: Annotated[str, typer.Argument(help="Project id or workspace root.")],
     title: Annotated[str | None, typer.Option(help="New project title.")] = None,
     workspace_root: Annotated[str | None, typer.Option(help="New workspace folder path.")] = None,
     provider: Annotated[str | None, typer.Option(help="Default provider instance id.")] = None,
@@ -152,7 +156,7 @@ def project_update(
     selection = build_model_selection(provider, model, option)
 
     async def go(t3: T3Client) -> int:
-        project_id = await resolve_project(t3, project)
+        project_id = await resolve_project(t3, project, exact_root=True)
         params = ProjectUpdateInput(project_id=project_id)
         if title is not None:
             params.title = title
@@ -181,7 +185,7 @@ def project_update(
 @project_app.command("delete")
 def project_delete(
     ctx: typer.Context,
-    project: Annotated[str, typer.Argument(help="Project id or folder inside a project.")],
+    project: Annotated[str, typer.Argument(help="Project id or workspace root.")],
     force: Annotated[
         bool, typer.Option("--force", help="Delete even if the project still has threads.")
     ] = False,
@@ -190,7 +194,7 @@ def project_delete(
     """Delete a project (requires a full-access sign-in)."""
 
     async def go(t3: T3Client) -> int:
-        project_id = await resolve_project(t3, project)
+        project_id = await resolve_project(t3, project, exact_root=True)
         params = ProjectDeleteInput(project_id=project_id)
         if force:
             params.force = True
@@ -220,6 +224,14 @@ def project_clone(
     protocol: Annotated[
         Literal["auto", "ssh", "https"] | None, typer.Option(help="Clone protocol.")
     ] = None,
+    timeout: Annotated[
+        float,
+        typer.Option(
+            "--timeout",
+            min=1.0,
+            help="Read timeout in seconds for the clone on the server.",
+        ),
+    ] = DEFAULT_CLONE_TIMEOUT_SECONDS,
     as_json: JsonFlag = False,
 ) -> None:
     """Clone a repository on the server."""
@@ -236,7 +248,7 @@ def project_clone(
             params.provider = provider
         if protocol is not None:
             params.protocol = protocol
-        cloned = await t3.call(PROJECT_CLONE, params)
+        cloned = await t3.call(PROJECT_CLONE, params, timeout=httpx2.Timeout(60.0, read=timeout))
         if as_json:
             echo_json(cloned)
         else:

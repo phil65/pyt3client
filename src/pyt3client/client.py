@@ -171,7 +171,7 @@ class T3Client:
         tool: ToolSpec[InputT, OutputT],
         params: InputT | None = None,
         *,
-        timeout: float | None = None,
+        timeout: float | httpx2.Timeout | None = None,
     ) -> OutputT:
         """Call a tool with typed arguments and return its typed result.
 
@@ -205,7 +205,7 @@ class T3Client:
         name: str,
         arguments: Mapping[str, JsonValue] | None = None,
         *,
-        timeout: float | None = None,
+        timeout: float | httpx2.Timeout | None = None,
     ) -> JsonValue:
         """Call any tool by name with untyped arguments; for tools newer than the models.
 
