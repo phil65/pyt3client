@@ -149,9 +149,12 @@ class ThreadEvent(_Open):
 
 
 class ThreadSynchronized(_Open):
-    """The subscription caught up with the thread."""
+    """The subscription caught up with the thread; sent with `completion_marker=True`."""
 
     kind: Literal["synchronized"]
+    event_log_id: str | None = None
+    """The event log the sequences belong to, to resume with. `None` when it is the one
+    the subscription named, and from servers before 0.1.18-nightly.20261223.6670."""
 
 
 class UnknownStreamItem(_Open):
@@ -325,6 +328,9 @@ class ShellSnapshotData(_Open):
 
     schema_version: int = 1
     snapshot_sequence: int = 0
+    event_log_id: str | None = None
+    """The event log `snapshot_sequence` belongs to, to resume with (`None` from servers
+    before 0.1.18-nightly.20261223.6670)."""
     projects: list[ProjectShell] = Field(default_factory=list)
     threads: list[ThreadShell] = Field(default_factory=list)
     archived_threads: list[ThreadShell] = Field(default_factory=list)
@@ -372,9 +378,13 @@ class ShellThreadRemoved(_Open):
 
 
 class ShellSynchronized(_Open):
-    """The shell subscription caught up."""
+    """The shell subscription caught up; sent with `completion_marker=True`."""
 
     kind: Literal["synchronized"]
+    through_sequence: int | None = None
+    """The last sequence that the replay covered."""
+    event_log_id: str | None = None
+    """As in `ThreadSynchronized`."""
 
 
 class ShellSnapshotRequired(_Open):
