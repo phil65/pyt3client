@@ -187,3 +187,30 @@ def test_concurrent_sign_ins_are_all_kept(tmp_path: Path, monkeypatch: pytest.Mo
     credentials.update_native("env1", None)
     assert "env0" not in credentials.load()
     assert "env1" not in credentials.load_native()
+
+
+async def test_aclose_bounds_delete_and_closes_owned_http_client(
+    fake_server: FakeMcpServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#32: closing T3Client does not wait 60s for a hanging DELETE, and still closes owned HTTP."""
+    import asyncio
+
+    import pyt3client.mcp as mcp_module
+
+    monkeypatch.setattr(mcp_module, "CLOSE_TIMEOUT_SECONDS", 0.05)
+    fake_server.tools["t3_thread_list"] = lambda _args: tool_result(THREAD_LIST_RESULT)
+
+    async def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "DELETE":
+            await asyncio.sleep(10)
+        return fake_server.handle(request)
+
+    client = T3Client(BASE_URL, TOKEN)
+    client._http = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
+    client._session._http = client._http
+    started = time.monotonic()
+    async with client:
+        await client.call(THREAD_LIST, ThreadListInput())
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+    assert client._http.is_closed
