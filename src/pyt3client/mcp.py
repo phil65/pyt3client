@@ -256,7 +256,7 @@ class McpHttpSession:
         method: str,
         params: Mapping[str, JsonValue] | None = None,
         *,
-        timeout: float | None = None,
+        timeout: float | httpx2.Timeout | None = None,
     ) -> dict[str, JsonValue]:
         """Send one JSON-RPC request and return its `result`.
 
@@ -320,7 +320,7 @@ class McpHttpSession:
         name: str,
         arguments: Mapping[str, JsonValue],
         *,
-        timeout: float | None = None,
+        timeout: float | httpx2.Timeout | None = None,
     ) -> CallToolResult:
         """Call a tool and return the raw MCP result (refusals are not raised here)."""
         result = await self.request(

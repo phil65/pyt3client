@@ -3,8 +3,10 @@
 import asyncio
 from dataclasses import dataclass
 import json
+import ntpath
 import os
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+import posixpath
 import sys
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn, Protocol
 
@@ -356,40 +358,61 @@ async def all_projects(t3: T3Client) -> list[ProjectListOutputProjectsItem]:
 
 
 def server_path(text: str) -> PurePath | None:
-    r"""`text` as an absolute path of the flavor it is written in, or None if relative.
+    r"""`text` as a normalized absolute path of its flavor, or None if relative.
 
     `/srv/app` is POSIX; `C:\src\app` and `\\host\share` are Windows paths.
     """
     if text.startswith("/"):
-        return PurePosixPath(text)
+        return PurePosixPath(posixpath.normpath(text))
     windows = PureWindowsPath(text)
-    return windows if windows.is_absolute() else None
+    if windows.is_absolute():
+        return PureWindowsPath(ntpath.normpath(text))
+    return None
 
 
-async def resolve_project(t3: T3Client, reference: str) -> str:
-    """A project id, or the project whose folder contains the path `reference`.
+def _looks_like_relative_path(reference: str) -> bool:
+    """True when `reference` is explicitly path-like or exists locally."""
+    return (
+        reference.startswith(".")
+        or "/" in reference
+        or "\\" in reference
+        or Path(reference).exists()
+    )
+
+
+async def resolve_project(t3: T3Client, reference: str, *, exact_root: bool = False) -> str:
+    r"""A project id, or the project matching the path `reference`.
 
     Absolute paths are paths on the server's filesystem and are compared as
-    given, POSIX or Windows by their form, whatever this machine runs.
-    Relative paths resolve against this shell's directory, which only makes
-    sense when the environment runs on this machine.
+    given (after resolving `..`), POSIX or Windows by their form, whatever this
+    machine runs. Relative paths are accepted only when path-like (`.`, `/` or
+    `\`) or existing locally, so an unknown or mistyped project id never
+    silently resolves to the current directory's project.
+
+    When `exact_root` is True (used by destructive commands such as `project
+    delete`), a path must equal the project's workspace root rather than any
+    subfolder inside it.
     """
     projects = await all_projects(t3)
     if any(project.id == reference for project in projects):
         return reference
     path = server_path(reference)
     if path is None:
+        if not _looks_like_relative_path(reference):
+            msg = f"no project with id {reference!r}"
+            raise T3ToolError(THREAD_LAUNCH.name, "invalid_request", msg)
         local = os.path.abspath(reference)  # noqa: PTH100 - must not follow symlinks
-        path = server_path(local) or PurePosixPath(local)
+        path = server_path(local) or PurePosixPath(posixpath.normpath(local))
     containing = [
         project
         for project in projects
         if (root := server_path(project.workspace_root)) is not None
         and type(root) is type(path)
-        and (path == root or root in path.parents)
+        and (path == root if exact_root else (path == root or root in path.parents))
     ]
     if not containing:
-        msg = f"no project with id {reference!r} or containing {path}"
+        relation = "workspace root" if exact_root else "containing"
+        msg = f"no project with id {reference!r} or {relation} {path}"
         raise T3ToolError(THREAD_LAUNCH.name, "invalid_request", msg)
     return max(containing, key=lambda project: len(project.workspace_root)).id
 

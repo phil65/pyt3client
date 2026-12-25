@@ -897,3 +897,84 @@ def test_start_with_output_schema(logged_in: Path, server: FakeMcpServer) -> Non
         "type": "object",
         "properties": {"ok": {"type": "boolean"}},
     }
+
+
+def test_unknown_project_id_inside_checkout_does_not_resolve_to_cwd(
+    logged_in: Path, server: FakeMcpServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9: mistyped ids don't resolve to cwd; `..` is normalized; delete/update need root."""
+    checkout = tmp_path / "repo"
+    sub = checkout / "sub"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(checkout)
+
+    server.tools["t3_project_list"] = lambda _args: tool_result({
+        "projects": [project("p1", str(checkout)), project("p2", "/srv/app")],
+        "nextCursor": None,
+    })
+    server.tools["t3_project_delete"] = lambda args: tool_result(
+        project(args["projectId"], str(checkout))
+    )
+    server.tools["t3_project_update"] = lambda args: tool_result(
+        project(args["projectId"], str(checkout))
+    )
+
+    # Typo / stale id inside a project checkout must fail, NOT delete or launch in cwd.
+    deleted_typo = invoke(server, "project", "delete", "p-typo", "--force")
+    assert deleted_typo.exit_code == 1
+    assert "no project" in deleted_typo.stderr
+    assert not any(name == "t3_project_delete" for name, _ in server.calls)
+
+    started_typo = invoke(server, "start", "p-stale", "hi")
+    assert started_typo.exit_code == 1
+    assert not any(name == "t3_thread_launch" for name, _ in server.calls)
+
+    # Explicit relative path `.` or existing subfolder still works for `start`.
+    started_dot = invoke(server, "start", ".", "hi")
+    assert started_dot.exit_code == 0, started_dot.output
+    assert server.calls[-1][1]["projectId"] == "p1"
+
+    # Absolute path with `..` escaping `/srv/app` must NOT match `/srv/app`.
+    escaped = invoke(server, "start", "/srv/app/../other", "hi")
+    assert escaped.exit_code == 1
+    assert "no project" in escaped.stderr
+
+    # `project delete` and `project update` require exact id or workspace root, not a subfolder.
+    delete_sub = invoke(server, "project", "delete", str(sub), "--force")
+    assert delete_sub.exit_code == 1
+    update_sub = invoke(server, "project", "update", str(sub), "--title", "x")
+    assert update_sub.exit_code == 1
+    # Exact workspace root is accepted.
+    delete_root = invoke(server, "project", "delete", str(checkout), "--force")
+    assert delete_root.exit_code == 0, delete_root.output
+
+
+def test_project_clone_uses_long_read_timeout_and_accepts_override(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#12: project clone uses a long read timeout by default and supports --timeout."""
+    server.tools["t3_project_clone"] = lambda args: tool_result({
+        "cwd": args["destinationPath"],
+        "remoteUrl": args.get("remoteUrl") or "https://example.com/repo.git",
+        "repository": None,
+    })
+    res = invoke(server, "project", "clone", "/srv/cloned", "--url", "https://git.test/a/b.git")
+    assert res.exit_code == 0, res.output
+    clone_req = server.requests[-2]  # last request is DELETE /mcp
+    timeout = clone_req.extensions["timeout"]
+    assert timeout["read"] == 3600.0
+    assert timeout["connect"] == 60.0
+
+    custom = invoke(
+        server,
+        "project",
+        "clone",
+        "/srv/cloned",
+        "--url",
+        "https://git.test/a/b.git",
+        "--timeout",
+        "900",
+    )
+    assert custom.exit_code == 0, custom.output
+    custom_req = server.requests[-2]
+    assert custom_req.extensions["timeout"]["read"] == 900.0
