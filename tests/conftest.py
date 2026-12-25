@@ -85,6 +85,16 @@ class FakeMcpServer:
                 self.calls.append((name, arguments))
                 if name not in self.tools:
                     return self._error(body["id"], -32602, f"Tool {name} not found")
+                if name == "t3_thread_wait":
+                    timeout_ms = arguments.get("timeoutMs")
+                    if not isinstance(timeout_ms, (int, float)) or not (1 <= timeout_ms <= 45_000):
+                        return self._respond(
+                            body["id"],
+                            tool_failure(
+                                "orchestration_error",
+                                f"timeoutMs ({timeout_ms}) must be between 1 and 45000 ms",
+                            ),
+                        )
                 return self._respond(body["id"], self.tools[name](arguments))
             case method:
                 return self._error(body["id"], -32601, f"Unknown method {method}")

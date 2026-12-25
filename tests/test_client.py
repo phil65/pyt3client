@@ -184,6 +184,7 @@ async def test_wait_for_thread_overall_timeout(
         result = await t3.wait_for_thread("t1", run_id="r1", timeout=0)
     assert result.timed_out
     assert len(fake_server.calls) == 1
+    assert fake_server.calls[0][1]["timeoutMs"] == 1
 
 
 async def test_list_tools_follows_pagination(
