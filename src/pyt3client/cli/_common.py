@@ -59,6 +59,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_WAITING = 2
 EXIT_TIMEOUT = 3
+EXIT_INTERRUPTED = 130
 
 LOGIN_HINT = "Run `pyt3 login <url> <pairing-code>` again."
 LOGIN_NATIVE_HINT = "Run `pyt3 login-native <url> <pairing-token>` first."
@@ -304,7 +305,11 @@ def run_mcp(ctx: typer.Context, operation: Callable[[T3Client], Awaitable[int]])
 
 
 def run_native(
-    ctx: typer.Context, operation: Callable[[T3NativeClient], Awaitable[int]]
+    ctx: typer.Context,
+    operation: Callable[[T3NativeClient], Awaitable[int]],
+    *,
+    interrupt_exit_code: int = EXIT_INTERRUPTED,
+    interrupt_note: str | None = None,
 ) -> NoReturn:
     """Run `operation` against the selected environment's native WebSocket RPC."""
     try:
@@ -338,7 +343,9 @@ def run_native(
     except httpx2.HTTPError as error:
         fail(f"cannot reach {alias!r} at {credentials.base_url}: {error}")
     except KeyboardInterrupt:
-        raise typer.Exit(EXIT_OK) from None
+        if interrupt_note:
+            typer.echo(interrupt_note, err=True)
+        raise typer.Exit(interrupt_exit_code) from None
     raise typer.Exit(code)
 
 
