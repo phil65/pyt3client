@@ -601,3 +601,167 @@ async def test_socket_that_cannot_connect_raises_a_connection_error() -> None:
         async with RpcSocket.connect(f"ws://127.0.0.1:{port}/ws?wsTicket=secret-ticket"):
             pass
     assert "secret-ticket" not in str(caught.value)
+
+
+async def test_create_thread_and_send_message_include_creation_fields() -> None:
+    """#24: thread.create and message.dispatch require createdBy and creationSource."""
+
+    async def script(connection: ServerConnection, receive: Any) -> None:
+        for seq in (1, 2):
+            req = await receive()
+            await connection.send(
+                frame(
+                    _tag="Exit",
+                    requestId=req["id"],
+                    exit={"_tag": "Success", "value": {"sequence": seq}},
+                )
+            )
+        await connection.wait_closed()
+
+    async with rpc_server(script) as (url, state):
+        host = url.removeprefix("ws://").removesuffix("/ws")
+        async with (
+            httpx2.AsyncClient(transport=_auth_transport([])) as http,
+            T3NativeClient(f"http://{host}", "bearer-1", http_client=http) as t3,
+        ):
+            tid, seq1 = await t3.create_thread(
+                "p1",
+                "Fix bug",
+                model_selection={"instanceId": "claudeAgent", "model": "claude-sonnet-4-5"},
+                thread_id="t1",
+            )
+            seq2 = await t3.send_message(tid, "Hello")
+
+    assert (tid, seq1, seq2) == ("t1", 1, 2)
+    dispatches = [
+        f["payload"] for f in state.received if f.get("tag") == "orchestration.dispatchCommand"
+    ]
+    assert dispatches[0]["type"] == "thread.create"
+    assert (dispatches[0]["createdBy"], dispatches[0]["creationSource"]) == ("user", "web")
+    assert dispatches[1]["type"] == "message.dispatch"
+    assert (dispatches[1]["createdBy"], dispatches[1]["creationSource"]) == ("user", "web")
+
+
+async def test_lone_surrogate_in_stream_and_unreadable_frame_for_request() -> None:
+    """#28: half an emoji does not stall a subscription; unreadable frames fail their request."""
+    half_emoji_event = {
+        "kind": "event",
+        "sequence": 9,
+        "event": {
+            "type": "turn-item.updated",
+            "threadId": "t1",
+            "payload": {
+                "id": "turn-item:b",
+                "threadId": "t1",
+                "runId": "r1",
+                "type": "assistant_message",
+                "status": "completed",
+                "text": "done \ud83c",
+            },
+        },
+    }
+
+    async def script(connection: ServerConnection, receive: Any) -> None:
+        sub = await receive()
+        rid = sub["id"]
+        await connection.send(frame(_tag="Chunk", requestId=rid, values=[half_emoji_event]))
+        assert (await receive()) == {"_tag": "Ack", "requestId": rid}
+        await connection.send(frame(_tag="Exit", requestId=rid, exit={"_tag": "Success"}))
+
+        call_req = await receive()
+        # A malformed frame that names this requestId must fail the call instead of hanging.
+        await connection.send(
+            json.dumps({"_tag": "Exit", "requestId": call_req["id"], "exit": "not-a-valid-exit"})
+        )
+        await connection.wait_closed()
+
+    async with rpc_server(script) as (url, _):
+        host = url.removeprefix("ws://").removesuffix("/ws")
+        async with (
+            httpx2.AsyncClient(transport=_auth_transport([])) as http,
+            T3NativeClient(f"http://{host}", "bearer-1", http_client=http) as t3,
+        ):
+            items = [item async for item in t3.subscribe_thread("t1")]
+            with pytest.raises(T3RpcError, match="unreadable"):
+                await asyncio.wait_for(t3.get_server_config(), timeout=2)
+
+    assert len(items) == 1
+    assert isinstance(items[0], ThreadEvent)
+    turn_item = items[0].event.turn_item()
+    assert turn_item is not None
+    assert turn_item.text == "done ?"
+    # Ensure scrubbed text is UTF-8 encodable (never blows up print()).
+    turn_item.text.encode("utf-8")
+
+
+async def test_native_models_and_auth_raise_t3_protocol_error_and_accept_forward_compat() -> None:
+    """#30: nativeId=None, unknown decision/status, and T3ProtocolError wrapping without leaking."""
+    from pyt3client import T3ProtocolError
+    from pyt3client.native import parse_shell_stream_item, parse_stream_item
+
+    item = parse_stream_item({
+        "kind": "event",
+        "sequence": 1,
+        "event": {
+            "type": "turn-item.updated",
+            "threadId": "t1",
+            "payload": {
+                "id": "i1",
+                "threadId": "t1",
+                "type": "approval_request",
+                "status": "waiting",
+                "nativeItemRef": {"driver": "codex", "nativeId": None},
+                "options": [{"decision": "acceptForProject", "label": "Allow in project"}],
+            },
+        },
+    })
+    assert isinstance(item, ThreadEvent)
+    turn_item = item.event.turn_item()
+    assert turn_item is not None
+    assert turn_item.native_item_ref is not None
+    assert turn_item.native_item_ref.native_id is None
+    assert turn_item.options is not None
+    assert turn_item.options[0].decision == "acceptForProject"
+
+    req_event = parse_stream_item({
+        "kind": "event",
+        "sequence": 2,
+        "event": {
+            "type": "runtime-request.updated",
+            "threadId": "t1",
+            "payload": {"id": "req-1", "kind": "command", "status": "deferred", "decision": "once"},
+        },
+    })
+    assert isinstance(req_event, ThreadEvent)
+    rt_req = req_event.event.runtime_request()
+    assert rt_req is not None
+    assert (rt_req.status, rt_req.decision) == ("deferred", "once")
+
+    with pytest.raises(T3ProtocolError):
+        parse_stream_item({"kind": "snapshot"})
+    with pytest.raises(T3ProtocolError):
+        parse_shell_stream_item({"kind": "thread.updated"})
+    bad_event = parse_stream_item({
+        "kind": "event",
+        "sequence": 3,
+        "event": {"type": "turn-item.updated", "payload": {}},
+    })
+    assert isinstance(bad_event, ThreadEvent)
+    with pytest.raises(T3ProtocolError):
+        bad_event.event.turn_item()
+
+    html_page = httpx2.MockTransport(lambda _req: httpx2.Response(200, html="<html>secret</html>"))
+    bad_token = httpx2.MockTransport(
+        lambda _req: httpx2.Response(
+            200, json={"access_token": "SUPER-SECRET-TOKEN", "expires_in": "not-an-int"}
+        )
+    )
+    async with httpx2.AsyncClient(transport=html_page) as http:
+        with pytest.raises(T3ProtocolError):
+            await sign_in_native("http://t3.test", "CODE", http_client=http)
+        with pytest.raises(T3ProtocolError):
+            await websocket_url("http://t3.test", "token", http_client=http)
+    async with httpx2.AsyncClient(transport=bad_token) as http:
+        with pytest.raises(T3ProtocolError) as caught:
+            await sign_in_native("http://t3.test", "CODE", http_client=http)
+        assert "SUPER-SECRET-TOKEN" not in str(caught.value)

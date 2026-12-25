@@ -13,7 +13,7 @@ from pydantic import JsonValue, SecretStr, ValidationError
 
 from pyt3client.auth import fetch_descriptor
 from pyt3client.errors import T3ProtocolError, T3ToolError
-from pyt3client.mcp import McpHttpSession
+from pyt3client.mcp import McpHttpSession, scrub_surrogates
 from pyt3client.models.tools import THREAD_WAIT, ThreadWaitInput
 
 
@@ -291,7 +291,7 @@ def _payload(tool: str, result: CallToolResult) -> JsonValue:
     if not text:
         return None
     try:
-        payload: JsonValue = json.loads(text)
+        payload: JsonValue = scrub_surrogates(json.loads(text))
     except ValueError:
         # A few tools answer plain prose; hand it back unchanged.
         return text

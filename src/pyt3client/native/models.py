@@ -16,13 +16,23 @@ Upstream (`packages/contracts/src/orchestrationV2.ts`):
 
 from typing import Literal
 
-from pydantic import ConfigDict, Field, JsonValue
+from pydantic import ConfigDict, Field, JsonValue, ValidationError
 
+from pyt3client.errors import T3ProtocolError
 from pyt3client.models._base import T3Model
 
 
+type Actor = Literal["user", "agent", "system"]
+"""`OrchestrationV2Actor` (upstream `packages/contracts/src/orchestrationV2.ts`)."""
+
+type CreationSource = Literal["web", "mobile", "mcp", "provider", "server"]
+"""`OrchestrationV2CreationSource` (upstream `packages/contracts/src/orchestrationV2.ts`)."""
+
 type ApprovalDecision = Literal["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]
 """`ProviderApprovalDecision` (upstream `packages/contracts/src/providerPolicy.ts`)."""
+
+type RuntimeRequestStatus = Literal["pending", "resolved", "expired", "cancelled"]
+"""Known statuses of `OrchestrationV2RuntimeRequest`."""
 
 
 class _Open(T3Model):
@@ -32,7 +42,7 @@ class _Open(T3Model):
 class ApprovalOption(_Open):
     """A choice an approval request offers (`ProviderApprovalOption`)."""
 
-    decision: ApprovalDecision
+    decision: ApprovalDecision | str
     label: str
     warning: str | None = None
 
@@ -44,7 +54,7 @@ class NativeItemRef(_Open):
     """
 
     driver: str
-    native_id: str
+    native_id: str | None = None
 
 
 class TurnItem(_Open):
@@ -100,8 +110,8 @@ class RuntimeRequest(_Open):
     id: str
     kind: str
     """A `ProviderRequestKind`, or `dynamic_tool_call`, `user_input`, `auth_refresh`."""
-    status: Literal["pending", "resolved", "expired", "cancelled"]
-    decision: ApprovalDecision | None = None
+    status: RuntimeRequestStatus | str
+    decision: ApprovalDecision | str | None = None
 
 
 class DomainEvent(_Open):
@@ -116,19 +126,19 @@ class DomainEvent(_Open):
         """The item of a `turn-item.updated` event."""
         if self.type != "turn-item.updated":
             return None
-        return TurnItem.model_validate(self.payload)
+        return _validate_model(TurnItem, self.payload, "turn-item.updated")
 
     def run(self) -> Run | None:
         """The run of a `run.created` or `run.updated` event."""
         if self.type not in ("run.created", "run.updated"):
             return None
-        return Run.model_validate(self.payload)
+        return _validate_model(Run, self.payload, self.type)
 
     def runtime_request(self) -> RuntimeRequest | None:
         """The request of a `runtime-request.updated` event."""
         if self.type != "runtime-request.updated":
             return None
-        return RuntimeRequest.model_validate(self.payload)
+        return _validate_model(RuntimeRequest, self.payload, "runtime-request.updated")
 
 
 class ThreadSnapshot(_Open):
@@ -406,22 +416,30 @@ type ShellStreamItem = (
 )
 
 
+def _validate_model[ModelT: T3Model](model: type[ModelT], value: object, what: str) -> ModelT:
+    try:
+        return model.model_validate(value)
+    except ValidationError as error:
+        msg = f"{what}: unexpected payload: {error}"
+        raise T3ProtocolError(msg) from error
+
+
 def parse_stream_item(value: JsonValue) -> ThreadStreamItem:
     """A `subscribeThread` stream value as a model.
 
     Raises:
-        pydantic.ValidationError: A known kind with an unexpected shape.
+        T3ProtocolError: A stream item with an unexpected shape.
     """
     kind = value.get("kind") if isinstance(value, dict) else None
     match kind:
         case "snapshot":
-            return ThreadSnapshot.model_validate(value)
+            return _validate_model(ThreadSnapshot, value, "subscribeThread snapshot")
         case "event":
-            return ThreadEvent.model_validate(value)
+            return _validate_model(ThreadEvent, value, "subscribeThread event")
         case "synchronized":
-            return ThreadSynchronized.model_validate(value)
+            return _validate_model(ThreadSynchronized, value, "subscribeThread synchronized")
         case _:
-            return UnknownStreamItem.model_validate(value)
+            return _validate_model(UnknownStreamItem, value, "subscribeThread item")
 
 
 _SHELL_ITEM_MODELS: dict[str, type[ShellStreamItem]] = {
@@ -439,10 +457,10 @@ def parse_shell_stream_item(value: JsonValue) -> ShellStreamItem:
     """A `subscribeShell` stream value as a model.
 
     Raises:
-        pydantic.ValidationError: A known kind with an unexpected shape.
+        T3ProtocolError: A stream item with an unexpected shape.
     """
     kind = value.get("kind") if isinstance(value, dict) else None
     model = _SHELL_ITEM_MODELS.get(kind) if isinstance(kind, str) else None
     if model is not None:
-        return model.model_validate(value)
-    return UnknownStreamItem.model_validate(value)
+        return _validate_model(model, value, f"subscribeShell {kind}")
+    return _validate_model(UnknownStreamItem, value, "subscribeShell item")

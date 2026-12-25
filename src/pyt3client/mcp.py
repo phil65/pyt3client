@@ -106,10 +106,30 @@ class ToolInfo(BaseModel):
     annotations: ToolAnnotations | None = None
 
 
+def scrub_surrogates(value: JsonValue) -> JsonValue:
+    """Replace lone UTF-16 surrogates (e.g. half an emoji from JS strings) with `?`."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, list):
+        return [scrub_surrogates(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (
+                key if key.isascii() else key.encode("utf-8", errors="replace").decode("utf-8")
+            ): scrub_surrogates(val)
+            for key, val in value.items()
+        }
+    return value
+
+
 def _parse_messages(response: httpx2.Response) -> list[_JsonRpcResponse]:
     """Decode a JSON body, or every `data:` event of an SSE body."""
     if "text/event-stream" not in response.headers.get("content-type", ""):
-        return [_JsonRpcResponse.model_validate_json(response.content)]
+        try:
+            return [_JsonRpcResponse.model_validate_json(response.content)]
+        except ValidationError:
+            parsed = scrub_surrogates(json.loads(response.content))
+            return [_JsonRpcResponse.model_validate(parsed)]
     messages: list[_JsonRpcResponse] = []
     for event in response.text.replace("\r\n", "\n").split("\n\n"):
         data = "\n".join(
@@ -118,7 +138,7 @@ def _parse_messages(response: httpx2.Response) -> list[_JsonRpcResponse]:
             if line.startswith("data:")
         )
         if data:
-            parsed = json.loads(data)
+            parsed = scrub_surrogates(json.loads(data))
             # Notifications (progress, logging) have no `id`; skip them.
             if isinstance(parsed, dict) and "id" in parsed:
                 messages.append(_JsonRpcResponse.model_validate(parsed))

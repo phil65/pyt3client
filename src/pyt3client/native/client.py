@@ -16,7 +16,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import httpx2
-from pydantic import BaseModel, JsonValue, SecretStr
+from pydantic import BaseModel, JsonValue, SecretStr, ValidationError
 
 from pyt3client.errors import T3AuthError, T3HttpError, T3ProtocolError, transport_errors
 from pyt3client.models.auth import T3NativeCredentials
@@ -39,7 +39,9 @@ if TYPE_CHECKING:
 
     from pyt3client.models.auth import McpAccess
     from pyt3client.native.models import (
+        Actor,
         ApprovalDecision,
+        CreationSource,
         ShellStreamItem,
         ThreadGroup,
         ThreadStreamItem,
@@ -133,7 +135,7 @@ async def sign_in_native(
     if response.status_code != httpx2.codes.OK:
         msg = "native sign-in failed"
         raise T3HttpError(msg, status=response.status_code, body=response.text)
-    token = _TokenResponse.model_validate_json(response.content)
+    token = _decode_auth(_TokenResponse, response, "native sign-in")
     return T3NativeCredentials(
         base_url=origin,
         access_token=SecretStr(token.access_token),
@@ -168,7 +170,7 @@ async def websocket_url(
     if response.status_code != httpx2.codes.OK:
         msg = "websocket ticket"
         raise T3HttpError(msg, status=response.status_code, body=response.text)
-    ticket = _Ticket.model_validate_json(response.content).ticket
+    ticket = _decode_auth(_Ticket, response, "websocket ticket").ticket
     scheme = "wss" if origin.startswith("https:") else "ws"
     host = origin.split("://", 1)[1]
     return (
@@ -302,6 +304,8 @@ class T3NativeClient:
         *,
         dispatch_mode: Mapping[str, JsonValue] | None = None,
         model_selection: Mapping[str, JsonValue] | None = None,
+        created_by: Actor = "user",
+        creation_source: CreationSource = "web",
     ) -> int:
         """Dispatch a user message to a thread (`message.dispatch`)."""
         mode: dict[str, JsonValue] = (
@@ -314,6 +318,8 @@ class T3NativeClient:
             "text": text,
             "attachments": [],
             "dispatchMode": mode,
+            "createdBy": created_by,
+            "creationSource": creation_source,
         }
         if model_selection is not None:
             command["modelSelection"] = dict(model_selection)
@@ -348,6 +354,8 @@ class T3NativeClient:
         worktree_path: str | None = None,
         tool_overrides: Mapping[str, JsonValue] | None = None,
         group: ThreadGroup | None = None,
+        created_by: Actor = "user",
+        creation_source: CreationSource = "web",
     ) -> tuple[str, int]:
         """Create a new thread in `project_id` (`thread.create`).
 
@@ -366,6 +374,8 @@ class T3NativeClient:
             "interactionMode": interaction_mode,
             "branch": branch,
             "worktreePath": worktree_path,
+            "createdBy": created_by,
+            "creationSource": creation_source,
         }
         if tool_overrides is not None:
             command["toolOverrides"] = dict(tool_overrides)
@@ -585,6 +595,21 @@ def _cursor(
     if completion_marker:
         payload["requestCompletionMarker"] = True
     return payload
+
+
+def _decode_auth[ModelT: BaseModel](
+    model: type[ModelT], response: httpx2.Response, what: str
+) -> ModelT:
+    """Validate an auth response without echoing received values (which may contain tokens)."""
+    try:
+        return model.model_validate_json(response.content)
+    except ValidationError as error:
+        details = "; ".join(
+            f"{'.'.join(str(part) for part in item['loc']) or 'body'}: {item['msg']}"
+            for item in error.errors(include_input=False, include_url=False)
+        )
+        msg = f"Unexpected {what} response from {response.url}: {details}"
+        raise T3ProtocolError(msg) from error
 
 
 def _parse[ModelT: BaseModel](model: type[ModelT], result: JsonValue, method: str) -> ModelT:
