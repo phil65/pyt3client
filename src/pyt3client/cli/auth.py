@@ -205,9 +205,6 @@ def register(app: typer.Typer) -> None:
                 with suppress(T3Error, httpx2.HTTPError):
                     descriptor = await fetch_descriptor(credentials.base_url, http_client=http)
                     label = descriptor.label
-                    credentials = credentials.model_copy(
-                        update={"environment_id": descriptor.environment_id}
-                    )
             return label, credentials
 
         try:

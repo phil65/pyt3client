@@ -35,7 +35,7 @@ from pyt3client.log import get_logger
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from pydantic import SecretStr
 
@@ -164,6 +164,7 @@ class McpHttpSession:
         headers: Mapping[str, str] | None = None,
         client_name: str = "pyt3client",
         client_version: str = "0",
+        before_open: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Create a session; nothing is sent until the first request.
 
@@ -174,6 +175,8 @@ class McpHttpSession:
             headers: Extra headers sent with every request (such as `t3-mode-limit`).
             client_name: `clientInfo.name` reported in `initialize`.
             client_version: `clientInfo.version` reported in `initialize`.
+            before_open: Runs before each session is opened (also after a server restart);
+                raises to refuse.
         """
         self._url = url
         self._token = token
@@ -182,6 +185,7 @@ class McpHttpSession:
         self._client_info = {"name": client_name, "version": client_version}
         self._session_id: str | None = None
         self._lock = asyncio.Lock()
+        self._before_open = before_open
         self._ids = count(1)
         self.server_info: dict[str, JsonValue] | None = None
         """`serverInfo` from `initialize`, such as `{"name": "T3 Code", "version": ...}`."""
@@ -212,6 +216,8 @@ class McpHttpSession:
                 raise T3HttpError(msg, status=status, body=response.text)
 
     async def _open(self) -> str:
+        if self._before_open is not None:
+            await self._before_open()
         with transport_errors("initialize", self._url):
             response = await self._http.post(
                 self._url,

@@ -16,7 +16,7 @@ from pyt3client.cli import app
 from pyt3client.cli.app import Runtime
 from pyt3client.models.auth import T3Credentials
 
-from .conftest import BASE_URL, TOKEN, FakeMcpServer, tool_failure, tool_result
+from .conftest import BASE_URL, TOKEN, FakeMcpServer, descriptor, tool_failure, tool_result
 from .test_auth import FakeOAuthServer
 
 
@@ -419,6 +419,8 @@ class _NativeTokenServer:
                 return httpx2.Response(400, json={"error": "invalid_grant"})
             token = {"access_token": "native-1", "expires_in": 3600, "scope": "orchestration:read"}
             return httpx2.Response(200, json=token)
+        if request.url.path == "/.well-known/t3/environment":
+            return httpx2.Response(200, json=descriptor())
         return httpx2.Response(404)
 
 
@@ -1456,3 +1458,13 @@ def test_login_without_name_keeps_named_and_other_sign_ins(config_home: Path) ->
     )
     assert login("b") == "box-2"
     assert store.load()["box"].environment_id == "env-a"
+
+
+def test_another_environment_at_the_address_is_refused(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    server.environment_id = "env-other"
+    result = invoke(server, "projects")
+    assert result.exit_code == 1
+    assert "env-other" in result.stderr
+    assert server.requests == []

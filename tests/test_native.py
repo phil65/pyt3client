@@ -32,6 +32,8 @@ from pyt3client.native import (
     websocket_url,
 )
 
+from .conftest import descriptor
+
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -203,6 +205,8 @@ def _auth_transport(
     seen: list[httpx2.Request], *, ticket_status: int = 200
 ) -> httpx2.MockTransport:
     def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/.well-known/t3/environment":
+            return httpx2.Response(200, json=descriptor())
         seen.append(request)
         match request.url.path:
             case "/oauth/token":
@@ -235,6 +239,7 @@ async def test_sign_in_exchanges_the_pairing_token() -> None:
     assert credentials.base_url == "http://t3.test"
     assert credentials.access_token.get_secret_value() == "bearer-1"
     assert credentials.scopes == ("a", "b")
+    assert credentials.environment_id == "env-1"
 
 
 async def test_websocket_url_carries_a_fresh_ticket() -> None:
@@ -782,3 +787,12 @@ async def test_unreadable_chunk_interrupts_its_stream_on_the_server() -> None:
         while not interrupted:
             await asyncio.sleep(0.01)
     assert interrupted[0]["_tag"] == "Interrupt"
+
+
+async def test_another_environment_at_the_address_is_refused() -> None:
+    seen: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=_auth_transport(seen)) as http:
+        t3 = T3NativeClient("http://t3.test", "token", http_client=http, environment_id="env-2")
+        with pytest.raises(T3AuthError, match="expected 'env-2'"):
+            await t3.__aenter__()
+    assert seen == []

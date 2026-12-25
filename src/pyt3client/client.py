@@ -5,6 +5,7 @@
 __lazy_modules__ = ["pyt3client.models.tools", "pyt3client.models.wait"]
 
 import asyncio
+from functools import partial
 import json
 import time
 from typing import TYPE_CHECKING, Self
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Self
 import httpx2
 from pydantic import JsonValue, SecretStr, ValidationError
 
-from pyt3client.auth import fetch_descriptor
+from pyt3client.auth import check_environment, fetch_descriptor
 from pyt3client.errors import T3ConnectionError, T3HttpError, T3ProtocolError, T3ToolError
 from pyt3client.mcp import McpHttpSession, scrub_surrogates
 from pyt3client.models.tools import THREAD_READ, THREAD_WAIT, ThreadReadInput, ThreadWaitInput
@@ -84,6 +85,7 @@ class T3Client:
         client_name: str = "pyt3client",
         timeout: float = 60.0,
         http_client: httpx2.AsyncClient | None = None,
+        environment_id: str | None = None,
     ) -> None:
         """Create a client; the MCP session opens on first use.
 
@@ -98,6 +100,8 @@ class T3Client:
             client_name: Name reported in the MCP `initialize` handshake.
             timeout: Default HTTP timeout in seconds.
             http_client: Client to use; created and owned by this instance otherwise.
+            environment_id: The environment `token` belongs to. If given, every session
+                starts with a check that it answers at `base_url`.
         """
         self.base_url = base_url.rstrip("/").removesuffix("/mcp")
         self._owns_http = http_client is None
@@ -111,6 +115,9 @@ class T3Client:
             http_client=self._http,
             headers=headers,
             client_name=client_name,
+            before_open=None
+            if environment_id is None
+            else partial(check_environment, self.base_url, environment_id, http_client=self._http),
         )
 
     @classmethod
@@ -139,6 +146,7 @@ class T3Client:
             client_name=client_name,
             timeout=timeout,
             http_client=http_client,
+            environment_id=credentials.environment_id,
         )
 
     async def __aenter__(self) -> Self:

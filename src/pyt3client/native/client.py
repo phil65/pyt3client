@@ -18,6 +18,7 @@ from uuid import uuid4
 import httpx2
 from pydantic import BaseModel, JsonValue, SecretStr, ValidationError
 
+from pyt3client.auth import check_environment, fetch_descriptor
 from pyt3client.errors import T3AuthError, T3HttpError, T3ProtocolError, transport_errors
 from pyt3client.models.auth import T3NativeCredentials
 from pyt3client.native.models import (
@@ -128,6 +129,7 @@ async def sign_in_native(
         form["scope"] = " ".join(scopes)
     with transport_errors("native sign-in"):
         async with _client(http_client) as client:
+            environment = await fetch_descriptor(origin, http_client=client)
             response = await client.post(f"{origin}/oauth/token", data=form)
     if response.status_code in (httpx2.codes.BAD_REQUEST, httpx2.codes.UNAUTHORIZED):
         msg = f"the pairing token was refused: {response.text[:300]}"
@@ -141,6 +143,7 @@ async def sign_in_native(
         access_token=SecretStr(token.access_token),
         expires_at=datetime.now(UTC) + timedelta(seconds=token.expires_in),
         scopes=tuple(token.scope.split()),
+        environment_id=environment.environment_id,
     )
 
 
@@ -190,9 +193,24 @@ class T3NativeClient:
     """
 
     def __init__(
-        self, base_url: str, access_token: str, *, http_client: httpx2.AsyncClient | None = None
+        self,
+        base_url: str,
+        access_token: str,
+        *,
+        http_client: httpx2.AsyncClient | None = None,
+        environment_id: str | None = None,
     ) -> None:
+        """Create a client; `async with` connects it.
+
+        Args:
+            base_url: Environment origin, such as `http://127.0.0.1:3773`.
+            access_token: Native bearer, as returned by `sign_in_native()`.
+            http_client: Client to reuse; a short-lived one is created otherwise.
+            environment_id: The environment the token belongs to. If given, connecting
+                starts with a check that it answers at `base_url`.
+        """
         self.base_url = _origin(base_url)
+        self._environment_id = environment_id
         self._access_token = access_token
         self._http_client = http_client
         self._socket: RpcSocket | None = None
@@ -206,9 +224,14 @@ class T3NativeClient:
             credentials.base_url,
             credentials.access_token.get_secret_value(),
             http_client=http_client,
+            environment_id=credentials.environment_id,
         )
 
     async def __aenter__(self) -> Self:
+        if self._environment_id is not None:
+            await check_environment(
+                self.base_url, self._environment_id, http_client=self._http_client
+            )
         url = await websocket_url(self.base_url, self._access_token, http_client=self._http_client)
         connection = RpcSocket.connect(url)
         self._socket = await connection.__aenter__()

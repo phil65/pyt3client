@@ -143,6 +143,25 @@ async def fetch_descriptor(
     return _decode(EnvironmentDescriptor, response, "environment descriptor")
 
 
+async def check_environment(
+    base_url: str, environment_id: str, *, http_client: httpx2.AsyncClient | None = None
+) -> None:
+    """Make sure that the environment `environment_id` answers at `base_url`.
+
+    Raises:
+        T3AuthError: Another environment answers there.
+        T3HttpError: No T3 Code environment answers there.
+        T3ConnectionError: The address could not be reached.
+    """
+    descriptor = await fetch_descriptor(base_url, http_client=http_client)
+    if descriptor.environment_id != environment_id:
+        msg = (
+            f"{base_url} answered as environment {descriptor.environment_id!r},"
+            f" expected {environment_id!r}"
+        )
+        raise T3AuthError(msg)
+
+
 async def pair(
     base_url: str,
     pairing_code: str,
@@ -287,13 +306,7 @@ async def revoke(
     raw_token = token.get_secret_value() if isinstance(token, SecretStr) else token
     async with _client_scope(http_client) as client:
         if environment_id is not None:
-            descriptor = await fetch_descriptor(origin, http_client=client)
-            if descriptor.environment_id != environment_id:
-                msg = (
-                    f"{origin} answered as environment {descriptor.environment_id!r},"
-                    f" expected {environment_id!r}"
-                )
-                raise T3AuthError(msg)
+            await check_environment(origin, environment_id, http_client=client)
         metadata_response = await client.get(f"{origin}/.well-known/oauth-authorization-server")
         if metadata_response.status_code != httpx2.codes.OK:
             msg = "Environment does not offer MCP sign-in"

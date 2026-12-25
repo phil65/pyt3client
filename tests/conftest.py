@@ -18,6 +18,17 @@ TOKEN = "test-token"
 type ToolHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
 
+def descriptor(environment_id: str = "env-1") -> dict[str, Any]:
+    """The public environment descriptor, which clients read before they send a token."""
+    return {
+        "environmentId": environment_id,
+        "label": "test",
+        "platform": {"os": "linux", "arch": "x64"},
+        "serverVersion": "test",
+        "capabilities": {},
+    }
+
+
 @dataclass
 class FakeMcpServer:
     """Answers `/mcp` like T3 Code's server: sessions, tools/list, tools/call.
@@ -33,12 +44,15 @@ class FakeMcpServer:
     requests: list[httpx2.Request] = field(default_factory=list)
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     drop_session_once: bool = False
+    environment_id: str = "env-1"
     tools_page_size: int | None = None
     """Page `tools/list` with this many tools per page (`nextCursor`), as MCP allows."""
     """Answer the next session request with 404, as after a server restart."""
     _live_session: str | None = None
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:  # noqa: PLR0911
+        if request.url.path == "/.well-known/t3/environment":
+            return httpx2.Response(200, json=descriptor(self.environment_id))
         self.requests.append(request)
         if request.headers.get("authorization") != f"Bearer {TOKEN}":
             return httpx2.Response(401, json={"error": "invalid_token"})
