@@ -1115,7 +1115,7 @@ def _echo_snapshot_approvals(projection: dict[str, JsonValue]) -> None:
             if (
                 not isinstance(req_id, str)
                 or req_id in printed_ids
-                or req.get("kind") == "user_input"
+                or req.get("kind") in ("user_input", "dynamic_tool_call", "auth_refresh")
             ):
                 continue
             typer.echo(f"[approval waiting] id={req_id} kind={req.get('kind')} ")
@@ -1189,10 +1189,13 @@ async def _start_and_follow_handoff(
     handoff: ThreadHandoff | None = None
     seen = False
     reported_state: str | None = None
+    early: list[object] = []  # Items from before `start_handoff` returned
 
     def process_shell_item(item: object) -> tuple[ThreadHandoff | None, str | None]:
         nonlocal handoff, seen, reported_state
-        if isinstance(item, ShellThreadRemoved) and item.thread_id == thread_id:
+        if handoff is None:
+            early.append(item)
+        elif isinstance(item, ShellThreadRemoved) and item.thread_id == thread_id:
             return handoff, "removed"
         if isinstance(item, ShellSnapshot):
             threads = item.snapshot.threads
@@ -1255,8 +1258,11 @@ async def _start_and_follow_handoff(
                             start_task = None
                             if handoff.state in ("departed", "failed"):
                                 return handoff, "done"
+                            outcomes = [process_shell_item(item)[1] for item in early]
                             if stream_ended:
-                                return handoff, "closed"
+                                outcomes.append("closed")
+                            if ended := next(filter(None, outcomes), None):
+                                return handoff, ended
                         if next_task is not None and next_task in done:
                             try:
                                 item = next_task.result()

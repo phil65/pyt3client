@@ -75,7 +75,11 @@ async def main() -> None:
             ),
         )
         done = await t3.wait_for_thread(launched.thread_id, run_id=launched.run_id)
-        transcript = await t3.call(THREAD_READ, ThreadReadInput(thread_id=launched.thread_id))
+        # The server cuts each item's text, by default after 500 characters.
+        transcript = await t3.call(
+            THREAD_READ,
+            ThreadReadInput(thread_id=launched.thread_id, max_chars_per_item=20_000),
+        )
         print(done.status, [item.text for item in transcript.items])
 
 

@@ -268,6 +268,57 @@ def test_move_wait_ends_when_the_move_goes_away(
     assert result.output.endswith(f"{message}\n")
 
 
+@pytest.mark.parametrize(
+    ("last", "message"),
+    [
+        pytest.param(_updated(None), "Move to VPS cancelled.", id="cancelled"),
+        pytest.param(
+            {"kind": "thread.removed", "sequence": 3, "location": "active", "threadId": "t1"},
+            "Move to VPS removed.",
+            id="removed",
+        ),
+    ],
+)
+@pytest.mark.parametrize("starts_after", [1, 2])
+def test_move_wait_uses_updates_from_before_the_start_response(
+    native: type[FakeNativeClient],
+    monkeypatch: pytest.MonkeyPatch,
+    last: dict[str, Any],
+    message: str,
+    starts_after: int,
+) -> None:
+    """The server can publish the move before it answers the request that started it."""
+    updates = [_updated(PENDING), last]
+    sent = 0
+
+    async def shell(self: FakeNativeClient) -> AsyncGenerator[ShellStreamItem]:
+        nonlocal sent
+        for value in updates:
+            yield parse_shell_stream_item(value)
+            sent += 1
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(10)
+
+    async def start(
+        self: FakeNativeClient,
+        thread_id: str,
+        environment_id: str,
+        *,
+        project_id: str | None = None,
+    ) -> ThreadHandoff:
+        while sent < starts_after:
+            await asyncio.sleep(0)
+        return ThreadHandoff(
+            state="pending", handoff_id="h1", environment_id=environment_id, label="VPS"
+        )
+
+    monkeypatch.setattr(FakeNativeClient, "subscribe_shell", shell)
+    monkeypatch.setattr(FakeNativeClient, "start_handoff", start)
+    result = CliRunner().invoke(app, ["move", "t1", "env-vps", "--wait", "--timeout", "1"])
+    assert result.exit_code == 1, result.output
+    assert result.output.endswith(f"{message}\n")
+
+
 def test_move_wait_ignores_an_older_handoff_and_times_out(native: type[FakeNativeClient]) -> None:
     old = {**PENDING, "handoffId": "h0", "state": "failed", "lastError": "offline"}
     native.shell = [_updated(old)]
@@ -316,6 +367,7 @@ def test_watch_prints_pending_approval_from_initial_snapshot(
                 "runtimeRequests": [
                     {"id": "req-old", "kind": "command", "status": "resolved"},
                     {"id": "req-42", "kind": "command", "status": "pending"},
+                    {"id": "req-tool", "kind": "dynamic_tool_call", "status": "pending"},
                 ],
                 "turnItems": [
                     {
@@ -345,6 +397,7 @@ def test_watch_prints_pending_approval_from_initial_snapshot(
     assert "[snapshot seq=4]" in result.stdout
     assert "[approval waiting] id=req-42 kind=command git push" in result.stdout
     assert "req-old" not in result.stdout
+    assert "req-tool" not in result.stdout  # nothing `pyt3 approve` could answer
 
 
 def test_sigint_exits_130_for_move_and_0_for_watch(

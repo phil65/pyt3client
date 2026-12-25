@@ -1006,52 +1006,6 @@ def test_wait_exits_2_when_pending_request_blocks_running_run(
 ) -> None:
     """#8: exit code 2 is returned when pendingRequestCount > 0 even while status is running."""
     server.tools["t3_thread_wait"] = waited("running", timed_out=True)
-
-
-def test_threads_follows_pagination_and_accepts_limit_above_100(
-    logged_in: Path, server: FakeMcpServer
-) -> None:
-    """#29: `pyt3 threads` follows nextCursor across byte-capped pages and allows --limit > 100."""
-    all_rows = [
-        thread_state("idle") | {"threadId": f"t{i}", "title": f"Thread {i}"} for i in range(130)
-    ]
-
-    def list_paged(args: dict[str, Any]) -> dict[str, Any]:
-        # Simulate the server's 30 KB byte cap (~32 rows per page) regardless of limit.
-        assert args["limit"] <= 100
-        start = args.get("cursor") or 0
-        page_size = min(args["limit"], 32)
-        chunk = all_rows[start : start + page_size]
-        next_cursor = start + len(chunk) if start + len(chunk) < len(all_rows) else None
-        return tool_result({
-            "projectId": None,
-            "currentThreadId": None,
-            "threads": chunk,
-            "nextCursor": next_cursor,
-            "total": len(all_rows),
-        })
-
-    server.tools["t3_thread_list"] = list_paged
-
-    default_res = invoke(server, "threads")
-    assert default_res.exit_code == 0, default_res.output
-    assert len(default_res.stdout.splitlines()) == 50
-    assert "80 more" in default_res.stderr
-
-    all_res = invoke(server, "threads", "--limit", "200", "--json")
-    assert all_res.exit_code == 0, all_res.output
-    parsed = json.loads(all_res.stdout)
-    assert len(parsed["threads"]) == 130
-    assert parsed["nextCursor"] is None
-
-
-def test_pending_mentions_non_question_pending_requests(
-    logged_in: Path, server: FakeMcpServer
-) -> None:
-    """#13: when no questions are pending but pendingRequestCount > 0, hint at approvals."""
-    server.tools["t3_pending_request"] = lambda _args: tool_result(
-        {"requestIds": []}, structured=False
-    )
     server.tools["t3_thread_read"] = lambda _args: tool_result({
         "thread": thread_state("running") | {"pendingRequestCount": 1},
         "recentRuns": [],
@@ -1132,6 +1086,7 @@ def test_long_messages_are_fetched_in_full_for_wait_and_show(
             ],
             "nextPosition": None,
             "hasMore": False,
+            "note": "Text was cut off.",
         })
 
     server.tools["t3_thread_read"] = read_long
@@ -1143,6 +1098,7 @@ def test_long_messages_are_fetched_in_full_for_wait_and_show(
     assert shown.exit_code == 0, shown.output
     assert f"[assistant] {full_text}" in shown.stdout
     assert " …" not in shown.stdout
+    assert shown.stderr == ""
 
 
 def test_wait_with_output_schema_exits_1_when_completed_without_output(
@@ -1169,6 +1125,57 @@ def test_wait_with_output_schema_exits_1_when_completed_without_output(
     assert "completed without the requested output" in res.stderr
 
 
+def test_threads_follows_pagination_and_accepts_limit_above_100(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#29: `pyt3 threads` follows nextCursor across byte-capped pages and allows --limit > 100."""
+    all_rows = [
+        thread_state("idle") | {"threadId": f"t{i}", "title": f"Thread {i}"} for i in range(130)
+    ]
+
+    def list_paged(args: dict[str, Any]) -> dict[str, Any]:
+        # Simulate the server's 30 KB byte cap (~32 rows per page) regardless of limit.
+        assert args["limit"] <= 100
+        start = args.get("cursor") or 0
+        page_size = min(args["limit"], 32)
+        chunk = all_rows[start : start + page_size]
+        next_cursor = start + len(chunk) if start + len(chunk) < len(all_rows) else None
+        return tool_result({
+            "projectId": None,
+            "currentThreadId": None,
+            "threads": chunk,
+            "nextCursor": next_cursor,
+            "total": len(all_rows),
+        })
+
+    server.tools["t3_thread_list"] = list_paged
+
+    default_res = invoke(server, "threads")
+    assert default_res.exit_code == 0, default_res.output
+    assert len(default_res.stdout.splitlines()) == 50
+    assert "80 more" in default_res.stderr
+
+    all_res = invoke(server, "threads", "--limit", "200", "--json")
+    assert all_res.exit_code == 0, all_res.output
+    parsed = json.loads(all_res.stdout)
+    assert len(parsed["threads"]) == 130
+    assert parsed["nextCursor"] is None
+
+
+def test_pending_mentions_non_question_pending_requests(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#13: when no questions are pending but pendingRequestCount > 0, hint at approvals."""
+    server.tools["t3_pending_request"] = lambda _args: tool_result(
+        {"requestIds": []}, structured=False
+    )
+    server.tools["t3_thread_read"] = lambda _args: tool_result({
+        "thread": thread_state("running") | {"pendingRequestCount": 1},
+        "recentRuns": [],
+        "items": [],
+        "nextPosition": None,
+        "hasMore": False,
+    })
     res = invoke(server, "pending", "t1")
     assert res.exit_code == 0, res.output
     assert "approval" in res.stdout.lower()
@@ -1326,7 +1333,7 @@ def test_piped_cp1252_streams_reconfigure_to_utf8(
     out_buf = io.BytesIO()
     err_buf = io.BytesIO()
     fake_in = io.TextIOWrapper(in_buf, encoding="cp1252")
-    fake_out = io.TextIOWrapper(out_buf, encoding="cp1252")
+    fake_out = io.TextIOWrapper(out_buf, encoding="cp1252", newline="\n")
     fake_err = io.TextIOWrapper(err_buf, encoding="cp1252")
     monkeypatch.setattr(sys, "stdin", fake_in)
     monkeypatch.setattr(sys, "stdout", fake_out)
@@ -1417,3 +1424,35 @@ def test_login_and_login_native_do_not_silently_overwrite_other_environment(
     assert r_overwrite.exit_code == 0, r_overwrite.output
     assert "replaced" in r_overwrite.stderr.lower()
     assert store.load()["box"].environment_id == "env-c"
+
+
+def test_login_without_name_keeps_named_and_other_sign_ins(config_home: Path) -> None:
+    def login(host: str, *options: str) -> str:
+        url = f"http://{host}.test"
+        oauth = FakeOAuthServer(base_url=url, environment_id=f"env-{host}", label="box")
+        runtime = Runtime(transport=httpx2.MockTransport(oauth.handle))
+        result = CliRunner().invoke(
+            app, ["login", url, "PLAINCODE", "--json", *options], obj=runtime
+        )
+        assert result.exit_code == 0, result.output
+        alias: str = json.loads(result.stdout)["alias"]
+        return alias
+
+    # A second sign-in for the same environment, with less access.
+    assert login("a", "--name", "a-readonly", "--access", "read-only") == "a-readonly"
+    assert login("a") == "box"
+    assert login("a") == "box"
+    assert store.load()["a-readonly"].access == "read-only"
+
+    # An older version could save the native token of b under the alias of a.
+    store.update_native(
+        "box",
+        T3NativeCredentials(
+            base_url="http://b.test",
+            access_token=SecretStr("native-b"),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+            scopes=(),
+        ),
+    )
+    assert login("b") == "box-2"
+    assert store.load()["box"].environment_id == "env-a"

@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import suppress
+from itertools import chain, count
+import re
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import httpx2
@@ -57,28 +59,31 @@ def _pick_default_alias(
     base_url: str,
     mcp_saved: Mapping[str, T3Credentials],
     native_saved: Mapping[str, T3NativeCredentials],
+    *,
+    keep_named: bool = False,
 ) -> str:
-    """Reuse an existing alias for this environment, else pick a free suffixed alias."""
-    if environment_id is not None:
-        for table in (mcp_saved, native_saved):
-            for alias, saved in table.items():
-                if saved.environment_id == environment_id:
-                    return alias
-    for table in (mcp_saved, native_saved):
-        for alias, saved in table.items():
-            if saved.base_url == base_url and (
-                environment_id is None or saved.environment_id in (None, environment_id)
-            ):
-                return alias
-    if _alias_conflict(base_alias, environment_id, base_url, mcp_saved, native_saved) is None:
-        return base_alias
-    suffix = 2
-    while (
-        _alias_conflict(f"{base_alias}-{suffix}", environment_id, base_url, mcp_saved, native_saved)
-        is not None
-    ):
-        suffix += 1
-    return f"{base_alias}-{suffix}"
+    """Reuse an existing alias for this environment, else pick a free suffixed alias.
+
+    With `keep_named`, an MCP sign-in saved with `--name` is not replaced: it can be a second
+    one for the same environment, with another access level.
+    """
+
+    def is_free(alias: str) -> bool:
+        found = _alias_conflict(alias, environment_id, base_url, mcp_saved, native_saved)
+        return found is None
+
+    default = re.compile(rf"{re.escape(base_alias)}(-\d+)?")
+    same = [
+        alias
+        for alias, saved in [*mcp_saved.items(), *native_saved.items()]
+        if _matches_environment(saved, environment_id, base_url) and is_free(alias)
+    ]
+    same.sort(key=lambda alias: default.fullmatch(alias) is None)  # Default aliases first
+    for alias in same:
+        if not keep_named or alias not in mcp_saved or default.fullmatch(alias):
+            return alias
+    suffixed = (f"{base_alias}-{number}" for number in count(2))
+    return next(alias for alias in chain([base_alias], suffixed) if is_free(alias))
 
 
 def _env_summary(credentials: T3Credentials) -> dict[str, JsonValue]:
@@ -141,6 +146,7 @@ def register(app: typer.Typer) -> None:
                     credentials.base_url,
                     mcp_saved,
                     native_saved,
+                    keep_named=True,
                 )
             path = store.update(alias, credentials)
         except T3AuthError as error:

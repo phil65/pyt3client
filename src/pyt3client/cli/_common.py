@@ -513,7 +513,9 @@ async def read_newest(
         else item
         for item in read.items
     ]
-    return read.model_copy(update={"items": items})
+    # The note says that text was cut off and how to read it.
+    note = read.note if any(item.text_truncated for item in items) else None
+    return read.model_copy(update={"items": items, "note": note})
 
 
 async def latest_reply(t3: T3Client, thread_id: str, run_id: str | None) -> str | None:

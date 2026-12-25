@@ -765,3 +765,20 @@ async def test_native_models_and_auth_raise_t3_protocol_error_and_accept_forward
         with pytest.raises(T3ProtocolError) as caught:
             await sign_in_native("http://t3.test", "CODE", http_client=http)
         assert "SUPER-SECRET-TOKEN" not in str(caught.value)
+
+
+async def test_unreadable_chunk_interrupts_its_stream_on_the_server() -> None:
+    interrupted: list[dict[str, Any]] = []
+
+    async def script(connection: ServerConnection, receive: Any) -> None:
+        request = await receive()
+        await connection.send(frame(_tag="Chunk", requestId=request["id"], values="no list"))
+        interrupted.append(await receive())
+
+    async with rpc_server(script) as (url, _), RpcSocket.connect(url) as rpc, asyncio.timeout(5):
+        with pytest.raises(T3RpcError, match="unreadable"):
+            async for _item in rpc.stream("s", {}):
+                pass
+        while not interrupted:
+            await asyncio.sleep(0.01)
+    assert interrupted[0]["_tag"] == "Interrupt"
