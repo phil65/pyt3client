@@ -58,7 +58,10 @@ When you launch it from inside a Claude Code session, it inherits them, and the
 `claudeAgent` provider then runs on that API key ("Credit balance is too low")
 instead of the user's subscription login in `~/.claude/.credentials.json`. With
 the subscription, agent turns cost nothing extra, so tests may run real turns.
-`test_agent_turn_and_follow_up` does: Haiku, about 8 s.
+`test_agent_turn_and_follow_up` does: Haiku, about 8 s. The server also finds a
+signed-in `claude` outside its `PATH`. To rule out agent turns, start it with
+`"providerInstances": {"claudeAgent": {"driver": "claudeAgent", "enabled": false}}` in
+`<base-dir>/userdata/settings.json`; that test is then skipped.
 
 ## How the client fits T3 Code
 
@@ -97,6 +100,10 @@ the subscription, agent turns cost nothing extra, so tests may run real turns.
      `runtime-request.respond` command (`decision`) via `dispatchCommand`.
    - Read-only commands (`ls`) need no approval even in `approval-required`.
    - Ack every `Chunk`; the server waits for it before sending more.
+   - A resume cursor is a sequence plus its `eventLogId` (since 0.1.18-nightly.20261223.6670):
+     a server restored from a backup reuses sequences, and answers a pair it does not hold
+     with a snapshot. The shell snapshot has the id; for a thread only the `synchronized`
+     marker does, which is sent only with `requestCompletionMarker: true`.
 
 ### Sign-in (`auth.py`)
 
@@ -227,6 +234,6 @@ tools are left out too.
 
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
-| T3 Code MCP tools (orchestrator MCP) | https://github.com/pingdotgg/t3code/blob/513119bf6dd413485d4a8c59d8095c2b5653403f/packages/contracts/src/orchestratorMcp.ts | T3 Code `0.1.18-nightly.20261223.6656` (tag `v0.1.18-nightly.20261223.6656` = commit `513119bf6dd413485d4a8c59d8095c2b5653403f`; `serverInfo` in `schemas/mcp_tools.json`) | `src/pyt3client/models/tools.py` (generated), `schemas/mcp_tools.json`, `scripts/generate_models.py` | https://github.com/pingdotgg/t3code/releases; re-snapshot with `scripts/generate_models.py fetch` |
-| T3 Code native WebSocket RPC | https://github.com/pingdotgg/t3code/blob/513119bf6dd413485d4a8c59d8095c2b5653403f/packages/contracts/src/environment.ts | `ORCHESTRATION_PROTOCOL_VERSION` 2 (`ORCHESTRATION_PROTOCOL` in `src/pyt3client/native/client.py`) | `src/pyt3client/native/` | upstream `packages/contracts/src/environment.ts`, `rpc.ts` (`threadHandoff.*`, `peerLinks.*`), `orchestrationV2.ts`, `peerLink.ts` |
+| T3 Code MCP tools (orchestrator MCP) | https://github.com/pingdotgg/t3code/blob/b601fc05787820e078977df3fa6e1fd23e87f52e/packages/contracts/src/orchestratorMcp.ts | T3 Code `0.1.18-nightly.20261225.6774` (tag `v0.1.18-nightly.20261225.6774` = commit `b601fc05787820e078977df3fa6e1fd23e87f52e`; `serverInfo` in `schemas/mcp_tools.json`) | `src/pyt3client/models/tools.py` (generated), `schemas/mcp_tools.json`, `scripts/generate_models.py` | https://github.com/pingdotgg/t3code/releases; re-snapshot with `scripts/generate_models.py fetch` |
+| T3 Code native WebSocket RPC | https://github.com/pingdotgg/t3code/blob/b601fc05787820e078977df3fa6e1fd23e87f52e/packages/contracts/src/environment.ts | `ORCHESTRATION_PROTOCOL_VERSION` 2 (`ORCHESTRATION_PROTOCOL` in `src/pyt3client/native/client.py`) | `src/pyt3client/native/` | upstream `packages/contracts/src/environment.ts`, `rpc.ts` (`threadHandoff.*`, `peerLinks.*`), `orchestrationV2.ts`, `peerLink.ts` |
 | Model Context Protocol (Streamable HTTP) | https://modelcontextprotocol.io/specification/2025-06-18 | 2025-06-18 (`PROTOCOL_VERSION` in `src/pyt3client/mcp.py`, same as upstream `apps/server/src/peer/PeerMcpClient.ts`) | `src/pyt3client/mcp.py` | upstream `PeerMcpClient.ts` |

@@ -232,17 +232,30 @@ class T3NativeClient:
         return self._socket
 
     async def subscribe_shell(
-        self, *, after_sequence: int | None = None
+        self,
+        *,
+        after_sequence: int | None = None,
+        event_log_id: str | None = None,
+        completion_marker: bool = False,
     ) -> AsyncGenerator[ShellStreamItem]:
-        """Workspace shell snapshot (projects and threads), then live updates (`subscribeShell`)."""
-        payload: dict[str, JsonValue] = {}
-        if after_sequence is not None:
-            payload["afterSequence"] = after_sequence
+        """Workspace shell snapshot (projects and threads), then live updates (`subscribeShell`).
+
+        Args:
+            after_sequence: Resume after this sequence, as in `subscribe_thread`.
+            event_log_id: The log it belongs to (`ShellSnapshotData.event_log_id`).
+            completion_marker: Also yield a `ShellSynchronized` once caught up.
+        """
+        payload = _cursor(after_sequence, event_log_id, completion_marker)
         async for value in self.socket.stream("orchestration.subscribeShell", payload):
             yield parse_shell_stream_item(value)
 
     async def subscribe_thread(
-        self, thread_id: str, *, after_sequence: int | None = None
+        self,
+        thread_id: str,
+        *,
+        after_sequence: int | None = None,
+        event_log_id: str | None = None,
+        completion_marker: bool = False,
     ) -> AsyncGenerator[ThreadStreamItem]:
         """The thread's snapshot, then its events as they happen (`subscribeThread`).
 
@@ -250,10 +263,17 @@ class T3NativeClient:
             thread_id: The thread to follow.
             after_sequence: Resume after this event (a snapshot's `snapshot_sequence`
                 or an event's `sequence`) instead of starting with a snapshot.
+            event_log_id: The log `after_sequence` belongs to
+                (`ThreadSynchronized.event_log_id`). A server restored from a backup
+                reuses sequences: with the id it answers a cursor it does not hold with
+                a snapshot, without it later events may be missing. Older servers
+                ignore it.
+            completion_marker: Also yield a `ThreadSynchronized` once caught up.
         """
-        payload: dict[str, JsonValue] = {"threadId": thread_id}
-        if after_sequence is not None:
-            payload["afterSequence"] = after_sequence
+        payload: dict[str, JsonValue] = {
+            "threadId": thread_id,
+            **_cursor(after_sequence, event_log_id, completion_marker),
+        }
         async for value in self.socket.stream("orchestration.subscribeThread", payload):
             yield parse_stream_item(value)
 
@@ -552,6 +572,19 @@ class T3NativeClient:
         if feedback is not None:
             command["feedback"] = feedback
         return await self.dispatch(command)
+
+
+def _cursor(
+    after_sequence: int | None, event_log_id: str | None, completion_marker: bool
+) -> dict[str, JsonValue]:
+    payload: dict[str, JsonValue] = {}
+    if after_sequence is not None:
+        payload["afterSequence"] = after_sequence
+    if event_log_id is not None:
+        payload["eventLogId"] = event_log_id
+    if completion_marker:
+        payload["requestCompletionMarker"] = True
+    return payload
 
 
 def _parse[ModelT: BaseModel](model: type[ModelT], result: JsonValue, method: str) -> ModelT:

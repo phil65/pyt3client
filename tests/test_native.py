@@ -21,9 +21,12 @@ from websockets.exceptions import ConnectionClosed
 from pyt3client import T3AuthError, T3ConnectionError, T3RpcError
 from pyt3client.native import (
     RpcSocket,
+    ShellSnapshot,
+    ShellSynchronized,
     T3NativeClient,
     ThreadEvent,
     ThreadSnapshot,
+    ThreadSynchronized,
     UnknownStreamItem,
     sign_in_native,
     websocket_url,
@@ -292,6 +295,57 @@ async def test_client_subscribes_and_answers_approvals() -> None:
         "requestId": "req-1",
         "decision": "accept",
     }
+
+
+async def test_resume_names_the_event_log_and_asks_for_the_marker() -> None:
+    async def script(
+        connection: ServerConnection, receive: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> None:
+        thread = await receive()
+        marker = {"kind": "synchronized", "eventLogId": "log-2"}
+        await connection.send(frame(_tag="Chunk", requestId=thread["id"], values=[marker]))
+        while (shell := await receive()).get("tag") != "orchestration.subscribeShell":
+            pass
+        snapshot = {
+            "kind": "snapshot",
+            "snapshot": {"snapshotSequence": 8, "eventLogId": "log-2", "projects": []},
+        }
+        marker = {"kind": "synchronized", "throughSequence": 8}
+        values = [snapshot, marker]
+        await connection.send(frame(_tag="Chunk", requestId=shell["id"], values=values))
+        await connection.wait_closed()
+
+    async with rpc_server(script) as (url, state):
+        host = url.removeprefix("ws://").removesuffix("/ws")
+        async with (
+            httpx2.AsyncClient(transport=_auth_transport([])) as http,
+            T3NativeClient(f"http://{host}", "bearer-1", http_client=http) as t3,
+        ):
+            thread = t3.subscribe_thread(
+                "t1", after_sequence=7, event_log_id="log-1", completion_marker=True
+            )
+            synced = await anext(thread)
+            shell = t3.subscribe_shell(event_log_id="log-2", completion_marker=True)
+            snapshot, shell_synced = await anext(shell), await anext(shell)
+            await thread.aclose()
+            await shell.aclose()
+
+    assert isinstance(synced, ThreadSynchronized)
+    assert synced.event_log_id == "log-2"
+    assert isinstance(snapshot, ShellSnapshot)
+    assert snapshot.snapshot.event_log_id == "log-2"
+    assert isinstance(shell_synced, ShellSynchronized)
+    assert (shell_synced.through_sequence, shell_synced.event_log_id) == (8, None)
+    payloads = [f["payload"] for f in state.received if "subscribe" in f.get("tag", "")]
+    assert payloads == [
+        {
+            "threadId": "t1",
+            "afterSequence": 7,
+            "eventLogId": "log-1",
+            "requestCompletionMarker": True,
+        },
+        {"eventLogId": "log-2", "requestCompletionMarker": True},
+    ]
 
 
 def test_unknown_stream_kinds_are_kept() -> None:

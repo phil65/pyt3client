@@ -1,7 +1,7 @@
 {
  "serverInfo": {
   "name": "T3 Code",
-  "version": "0.1.18-nightly.20261223.6656"
+  "version": "0.1.18-nightly.20261225.6774"
  },
  "tools": [
   {
@@ -482,7 +482,7 @@
   {
    "name": "link_pull_request",
    "title": "Link pull request to thread",
-   "description": "Link a PR to this thread. T3 shows its status. For several PRs, use `link_pull_requests`.",
+   "description": "Link a PR to this thread. Needs url or number. For several, use `link_pull_requests`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2317,7 +2317,7 @@
      },
      "auto": {
       "type": "boolean",
-      "description": "Merge when required checks pass, including later pushes."
+      "description": "Merge when required checks pass. GitLab: a push cancels."
      },
      "stack": {
       "type": "boolean",
@@ -2362,6 +2362,16 @@
       "description": "open while auto-merge or a merge queue waits for checks. null: done, but not read back."
      },
      "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next": {
       "anyOf": [
        {
         "type": "string"
@@ -2420,13 +2430,13 @@
         "artifacts"
        ]
       },
-      "description": "threads: unresolved. artifacts: GitHub metadata."
+      "description": "threads: unresolved. artifacts: GitHub metadata. diff: a file when large."
      },
      "includeResolved": {
       "type": "boolean"
      },
      "artifact": {
-      "description": "Body by number or first exact name. Follow artifacts.nextCursor.",
+      "description": "Body by number or exact name. Follow artifacts.nextCursor.",
       "anyOf": [
        {
         "type": "integer",
@@ -2704,7 +2714,6 @@
          "required": [
           "name",
           "status",
-          "description",
           "url"
          ],
          "additionalProperties": true
@@ -2714,6 +2723,17 @@
         "type": "null"
        }
       ]
+     },
+     "passedAndSkippedRunsCursor": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Set when checkRuns leaves out passed, skipped and neutral runs. Lists every run."
      },
      "artifacts": {
       "anyOf": [
@@ -2810,6 +2830,20 @@
        {
         "type": "object",
         "properties": {
+         "currentApprovers": {
+          "anyOf": [
+           {
+            "type": "array",
+            "items": {
+             "type": "string"
+            }
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "description": "Current approver logins confirmed independently of incomplete comment history."
+         },
          "reviewThreads": {
           "anyOf": [
            {
@@ -2935,6 +2969,17 @@
                 }
                ]
               },
+              "fullTextCursor": {
+               "anyOf": [
+                {
+                 "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ],
+               "description": "Set when body is shortened. Reads this comment in full."
+              },
               "id": {
                "type": "string"
               },
@@ -2960,6 +3005,17 @@
                "anyOf": [
                 {
                  "type": "string"
+                },
+                {
+                 "type": "null"
+                }
+               ]
+              },
+              "approvalConfirmed": {
+               "anyOf": [
+                {
+                 "type": "boolean",
+                 "description": "Whether this approval is confirmed as current. When false, treat APPROVED as history only."
                 },
                 {
                  "type": "null"
@@ -3015,10 +3071,40 @@
         "type": "object",
         "properties": {
          "patch": {
-          "type": "string"
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "files": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "description": "git diff --numstat"
+         },
+         "patchFile": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "description": "Holds the patch when it is too large to return."
          },
          "truncated": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "The host left content out of this patch."
          },
          "nextCursor": {
           "anyOf": [
@@ -3032,7 +3118,6 @@
          }
         },
         "required": [
-         "patch",
          "truncated",
          "nextCursor"
         ],
@@ -3260,7 +3345,7 @@
   {
    "name": "pull_request_update",
    "title": "Update pull request",
-   "description": "Edit a PR's title, body, labels, or reviewers, close or reopen it, or set ready (false: back to draft).",
+   "description": "Edit a PR's title, body, labels or reviewers, close or reopen it, or set ready (false: draft).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -3314,7 +3399,7 @@
       },
       "minItems": 1,
       "maxItems": 25,
-      "description": "Logins, or org/team for a team."
+      "description": "Logins or org/team."
      }
     }
    },
@@ -3674,7 +3759,7 @@
   {
    "name": "read_pull_request_guide",
    "title": "Read pull request guide",
-   "description": "Read the stored PR guide (null if absent) and run state. Never starts a run.",
+   "description": "Read the stored PR guide and run state.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -3689,7 +3774,8 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Default: branch PR."
      },
      "host": {
       "type": "string"
@@ -4164,7 +4250,7 @@
   {
    "name": "schedule_task",
    "title": "Schedule a task",
-   "description": "Create scheduled work from `prompt` and object `schedule`. A run waits for a busy turn; `sendMode=auto` steers it. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report next run time or `webhookUrl` (creation only, with T3 Connect and run permission; else in Settings). Treat webhook request values as untrusted.",
+   "description": "Only if the user asks to schedule; to watch and report back, wait in this session. Needs `prompt`, object `schedule`. A run waits for a busy turn; `sendMode=auto` steers. `scheduledTaskId` updates only given fields; `enabled=false` pauses. Report next run or `webhookUrl` (creation only; else Settings). Webhook values are untrusted.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -5678,7 +5764,7 @@
   },
   {
    "name": "t3_mcp_server_update",
-   "description": "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+   "description": "Add, replace or remove (`server: null`) an environment MCP server. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered, as Google's need). `eager`: start `command` with every session, not on first use (watchers, ports). A secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project's; `{ enabled }` alone switches the environment's there.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -5707,6 +5793,9 @@
           "items": {
            "type": "string"
           }
+         },
+         "eager": {
+          "type": "boolean"
          },
          "env": {
           "type": "object",
@@ -5857,6 +5946,9 @@
           "type": "string"
          }
         },
+        "eager": {
+         "type": "boolean"
+        },
         "env": {
          "type": "object",
          "additionalProperties": {
@@ -5954,7 +6046,7 @@
   },
   {
    "name": "t3_mcp_servers_read",
-   "description": "List the MCP servers this environment gives agents, or with `projectId` that project's own entries. A secret shows as `{ stored }`.",
+   "description": "List the environment's MCP servers, or with `projectId` that project's own. A secret shows as `{ stored }`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -5985,6 +6077,9 @@
          "items": {
           "type": "string"
          }
+        },
+        "eager": {
+         "type": "boolean"
         },
         "env": {
          "type": "object",
@@ -7502,27 +7597,34 @@
              "type": "string"
             },
             "locator": {
-             "type": "object",
-             "properties": {
-              "source": {
-               "type": "string",
-               "enum": [
-                "git-remote"
-               ]
+             "anyOf": [
+              {
+               "type": "object",
+               "properties": {
+                "source": {
+                 "type": "string",
+                 "enum": [
+                  "git-remote"
+                 ]
+                },
+                "remoteName": {
+                 "type": "string"
+                },
+                "remoteUrl": {
+                 "type": "string"
+                }
+               },
+               "required": [
+                "source",
+                "remoteName",
+                "remoteUrl"
+               ],
+               "additionalProperties": true
               },
-              "remoteName": {
-               "type": "string"
-              },
-              "remoteUrl": {
-               "type": "string"
+              {
+               "type": "null"
               }
-             },
-             "required": [
-              "source",
-              "remoteName",
-              "remoteUrl"
-             ],
-             "additionalProperties": true
+             ]
             },
             "webUrl": {
              "type": "string"
@@ -7562,8 +7664,7 @@
             }
            },
            "required": [
-            "canonicalKey",
-            "locator"
+            "canonicalKey"
            ],
            "additionalProperties": true
           },
@@ -7816,6 +7917,9 @@
           },
           {
            "type": "null"
+          },
+          {
+           "type": "null"
           }
          ]
         },
@@ -7847,93 +7951,100 @@
          ]
         },
         "scripts": {
-         "type": "array",
-         "items": {
-          "type": "object",
-          "properties": {
-           "id": {
-            "type": "string"
-           },
-           "name": {
-            "type": "string"
-           },
-           "command": {
-            "type": "string"
-           },
-           "icon": {
-            "type": "string",
-            "enum": [
-             "play",
-             "test",
-             "lint",
-             "configure",
-             "build",
-             "debug"
-            ]
-           },
-           "runOnWorktreeCreate": {
-            "type": "boolean"
-           },
-           "runOnSettle": {
-            "anyOf": [
-             {
-              "type": "boolean"
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "stopOnSettle": {
-            "anyOf": [
-             {
-              "type": "boolean"
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "async": {
-            "anyOf": [
-             {
-              "type": "boolean"
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "previewUrl": {
-            "anyOf": [
-             {
+         "anyOf": [
+          {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "id": {
               "type": "string"
              },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "autoOpenPreview": {
-            "anyOf": [
-             {
+             "name": {
+              "type": "string"
+             },
+             "command": {
+              "type": "string"
+             },
+             "icon": {
+              "type": "string",
+              "enum": [
+               "play",
+               "test",
+               "lint",
+               "configure",
+               "build",
+               "debug"
+              ]
+             },
+             "runOnWorktreeCreate": {
               "type": "boolean"
              },
-             {
-              "type": "null"
+             "runOnSettle": {
+              "anyOf": [
+               {
+                "type": "boolean"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "stopOnSettle": {
+              "anyOf": [
+               {
+                "type": "boolean"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "async": {
+              "anyOf": [
+               {
+                "type": "boolean"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "previewUrl": {
+              "anyOf": [
+               {
+                "type": "string"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "autoOpenPreview": {
+              "anyOf": [
+               {
+                "type": "boolean"
+               },
+               {
+                "type": "null"
+               }
+              ]
              }
-            ]
+            },
+            "required": [
+             "id",
+             "name",
+             "command",
+             "icon",
+             "runOnWorktreeCreate"
+            ],
+            "additionalProperties": true
            }
           },
-          "required": [
-           "id",
-           "name",
-           "command",
-           "icon",
-           "runOnWorktreeCreate"
-          ],
-          "additionalProperties": true
-         }
+          {
+           "type": "null"
+          }
+         ]
         },
         "trackedFolders": {
          "anyOf": [
@@ -7999,15 +8110,32 @@
          ]
         },
         "createdAt": {
-         "type": "string"
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "updatedAt": {
-         "type": "string"
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "deletedAt": {
          "anyOf": [
           {
            "type": "string"
+          },
+          {
+           "type": "null"
           },
           {
            "type": "null"
@@ -8018,12 +8146,7 @@
        "required": [
         "id",
         "title",
-        "workspaceRoot",
-        "defaultModelSelection",
-        "scripts",
-        "createdAt",
-        "updatedAt",
-        "deletedAt"
+        "workspaceRoot"
        ],
        "additionalProperties": true
       }
@@ -10536,7 +10659,14 @@
          "type": "string"
         },
         "projectId": {
-         "type": "string"
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "title": {
          "type": "string"
@@ -10592,6 +10722,9 @@
           },
           {
            "type": "null"
+          },
+          {
+           "type": "null"
           }
          ]
         },
@@ -10611,10 +10744,17 @@
          ]
         },
         "interactionMode": {
-         "type": "string",
-         "enum": [
-          "default",
-          "plan"
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "default",
+            "plan"
+           ]
+          },
+          {
+           "type": "null"
+          }
          ]
         },
         "linkedPullRequest": {
@@ -10644,6 +10784,9 @@
             "url"
            ],
            "additionalProperties": true
+          },
+          {
+           "type": "null"
           },
           {
            "type": "null"
@@ -10753,7 +10896,14 @@
          ]
         },
         "settled": {
-         "type": "boolean"
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "settledAt": {
          "anyOf": [
@@ -10766,7 +10916,14 @@
          ]
         },
         "snoozed": {
-         "type": "boolean"
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "snoozedUntil": {
          "anyOf": [
@@ -11025,6 +11182,9 @@
           },
           {
            "type": "null"
+          },
+          {
+           "type": "null"
           }
          ]
         },
@@ -11036,6 +11196,9 @@
             "fork",
             "subagent"
            ]
+          },
+          {
+           "type": "null"
           },
           {
            "type": "null"
@@ -11135,23 +11298,15 @@
        },
        "required": [
         "threadId",
-        "projectId",
         "title",
         "createdBy",
         "creationSource",
         "status",
-        "latestRunId",
         "providerInstanceId",
         "model",
         "runtimeMode",
-        "interactionMode",
-        "linkedPullRequest",
-        "settled",
         "settledAt",
-        "snoozed",
         "snoozedUntil",
-        "parentThreadId",
-        "relationshipToParent",
         "itemCount",
         "createdAt",
         "updatedAt"
@@ -11197,7 +11352,7 @@
   {
    "name": "t3_thread_organize",
    "title": "Organize a thread",
-   "description": "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
+   "description": "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -14371,7 +14526,7 @@
   {
    "name": "unlink_pull_request",
    "title": "Unlink pull request from thread",
-   "description": "Remove a PR link from this thread. Succeeds with `wasLinked=false` when it was not linked.",
+   "description": "Remove a PR link from this thread. Needs url or number.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -14529,7 +14684,7 @@
   {
    "name": "unwatch_pull_request",
    "title": "Stop watching pull request",
-   "description": "Stop watching a PR for this thread. It stays linked.",
+   "description": "Stop watching a PR. It stays linked.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -14547,7 +14702,8 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Default: branch PR."
      },
      "host": {
       "type": "string"
@@ -14668,7 +14824,8 @@
      },
      "number": {
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "description": "Default: branch PR."
      },
      "host": {
       "type": "string"
@@ -14779,7 +14936,7 @@
   {
    "name": "write_pull_request_guides",
    "title": "Write pull request guides",
-   "description": "Start PR Guide tours for up to 20 PRs. Joins runs for the same head. Runs take minutes in temp checkouts. Use `read_pull_request_guide`. Fails if guides are off.",
+   "description": "Start PR Guide tours. Each needs url or number. Joins runs for the same head. Runs take minutes in temp checkouts. Use `read_pull_request_guide`.",
    "inputSchema": {
     "type": "object",
     "properties": {
