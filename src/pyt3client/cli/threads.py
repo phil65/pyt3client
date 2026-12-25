@@ -29,6 +29,7 @@ from pyt3client.cli._common import (
     run_native,
     wait_and_report,
     wait_exit_code,
+    wait_state_label,
 )
 from pyt3client.models.tools import (
     PENDING_REQUEST,
@@ -657,9 +658,9 @@ def register(app: typer.Typer) -> None:
             if as_json:
                 echo_json(result)
             else:
-                state = "timed out" if result.timed_out else result.status
+                state = wait_state_label(result, require_output=until_output)
                 typer.echo(f"{result.run_id or '-'}\t{state}")
-            return wait_exit_code(result)
+            return wait_exit_code(result, require_output=until_output)
 
         run_mcp(ctx, go)
 

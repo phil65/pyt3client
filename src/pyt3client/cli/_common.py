@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from pyt3client.models.tools import (
         ProjectListOutputProjectsItem,
         ThreadReadOutput,
+        ThreadReadOutputItemsItem,
         ThreadWaitOutput,
     )
     from pyt3client.native import T3NativeClient
@@ -67,6 +68,9 @@ NATIVE_EXTRA_HINT = 'Install native support with `pip install "pyt3client[native
 # Older T3 servers paged `t3_thread_read` from the oldest item for outside clients;
 # passing the largest JS safe integer as `beforePosition` asks for the newest page on all versions.
 NEWEST_POSITION = 9_007_199_254_740_991
+
+READ_ITEM_MAX_CHARS = 20_000
+_MESSAGE_ITEM_TYPES = frozenset({"user_message", "assistant_message"})
 
 type ThreadStatus = Literal[
     "idle",
@@ -199,10 +203,25 @@ def build_model_selection(
     return selection
 
 
-def wait_exit_code(result: ThreadWaitOutput) -> int:
+def wait_exit_code(result: ThreadWaitOutput, *, require_output: bool = False) -> int:
+    if getattr(result, "needs_input", False):
+        return EXIT_WAITING
     if result.timed_out:
         return EXIT_TIMEOUT
-    return status_exit_code(result.status)
+    code = status_exit_code(result.status)
+    if code == EXIT_OK and require_output and result.output is None:
+        return EXIT_FAILED
+    return code
+
+
+def wait_state_label(result: ThreadWaitOutput, *, require_output: bool = False) -> str:
+    if getattr(result, "needs_input", False):
+        return "waiting"
+    if result.timed_out:
+        return "timed out"
+    if require_output and result.status == "completed" and result.output is None:
+        return "completed without the requested output"
+    return result.status
 
 
 def status_exit_code(status: ThreadStatus) -> int:
@@ -417,29 +436,76 @@ async def resolve_project(t3: T3Client, reference: str, *, exact_root: bool = Fa
     return max(containing, key=lambda project: len(project.workspace_root)).id
 
 
+async def read_full_text(
+    t3: T3Client, thread_id: str, item: ThreadReadOutputItemsItem
+) -> ThreadReadOutputItemsItem:
+    """Follow `next_text_offset` until a truncated item's full text has been read."""
+    if not item.text_truncated or item.next_text_offset is None:
+        return item
+    parts = [item.text or ""]
+    offset: int | None = item.next_text_offset
+    while offset is not None:
+        page = await t3.call(
+            THREAD_READ,
+            ThreadReadInput(
+                thread_id=thread_id,
+                item_id=item.item_id,
+                text_offset=offset,
+                run_limit=1,
+                max_chars_per_item=READ_ITEM_MAX_CHARS,
+            ),
+        )
+        chunk = next(
+            (candidate for candidate in page.items if candidate.item_id == item.item_id), None
+        )
+        if chunk is None:
+            return item.model_copy(update={"text": "".join(parts)})
+        parts.append(chunk.text or "")
+        next_offset = chunk.next_text_offset if chunk.text_truncated else None
+        if next_offset is not None and next_offset <= offset:
+            break
+        offset = next_offset
+    return item.model_copy(
+        update={"text": "".join(parts), "text_truncated": False, "next_text_offset": None}
+    )
+
+
 async def read_newest(
     t3: T3Client,
     thread_id: str,
     *,
     limit: int,
     activity: bool = False,
+    complete_messages: bool = True,
 ) -> ThreadReadOutput:
     view: Literal["messages", "activity"] = "activity" if activity else "messages"
-    return await t3.call(
+    read = await t3.call(
         THREAD_READ,
         ThreadReadInput(
             thread_id=thread_id, view=view, before_position=NEWEST_POSITION, limit=limit
         ),
     )
+    if not complete_messages:
+        return read
+    items = [
+        await read_full_text(t3, thread_id, item)
+        if item.type in _MESSAGE_ITEM_TYPES and item.text_truncated
+        else item
+        for item in read.items
+    ]
+    return read.model_copy(update={"items": items})
 
 
 async def latest_reply(t3: T3Client, thread_id: str, run_id: str | None) -> str | None:
-    """The run's last assistant message, falling back to the thread's last one."""
-    read = await read_newest(t3, thread_id, limit=20)
+    """The run's last assistant message, or the thread's last one when `run_id` is None."""
+    read = await read_newest(t3, thread_id, limit=20, complete_messages=False)
     replies = [item for item in read.items if item.type == "assistant_message" and item.text]
-    own = [item for item in replies if run_id is not None and item.run_id == run_id]
-    chosen = (own or replies)[-1:] or None
-    return chosen[0].text if chosen else None
+    if run_id is not None:
+        replies = [item for item in replies if item.run_id == run_id]
+    if not replies:
+        return None
+    full = await read_full_text(t3, thread_id, replies[-1])
+    return full.text
 
 
 async def wait_and_report(
@@ -455,10 +521,11 @@ async def wait_and_report(
     result = await t3.wait_for_thread(
         thread_id, run_id=run_id, timeout=timeout, until_output=until_output
     )
-    reply = await latest_reply(
-        t3, thread_id, (result.result_run.run_id if result.result_run else None) or result.run_id
-    )
-    code = wait_exit_code(result)
+    reply: str | None = None
+    if not result.timed_out and not result.needs_input and result.status == "completed":
+        target_run = (result.result_run.run_id if result.result_run else None) or result.run_id
+        reply = await latest_reply(t3, thread_id, target_run)
+    code = wait_exit_code(result, require_output=until_output)
     if as_json:
         echo_json({"thread": dump_model(launched), "wait": dump_model(result), "reply": reply})
         return code
@@ -467,6 +534,6 @@ async def wait_and_report(
     elif reply:
         typer.echo(reply.strip())
     if code != EXIT_OK:
-        state = "timed out" if result.timed_out else result.status
+        state = wait_state_label(result, require_output=until_output)
         typer.echo(f"{thread_id}: {state}", err=True)
     return code

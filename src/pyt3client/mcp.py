@@ -45,6 +45,9 @@ logger = get_logger(__name__)
 PROTOCOL_VERSION = "2025-06-18"
 """MCP revision T3 Code speaks (`PROTOCOL_VERSION` in upstream PeerMcpClient.ts)."""
 
+CLOSE_TIMEOUT_SECONDS = 2.0
+"""Upper bound on the best-effort `DELETE /mcp` sent when closing a session."""
+
 
 class _JsonRpcError(BaseModel):
     code: int
@@ -357,8 +360,13 @@ class McpHttpSession:
         if self._session_id is None:
             return
         try:
-            await self._http.delete(self._url, headers=self._request_headers(self._session_id))
-        except httpx2.HTTPError as error:
+            async with asyncio.timeout(CLOSE_TIMEOUT_SECONDS):
+                await self._http.delete(
+                    self._url,
+                    headers=self._request_headers(self._session_id),
+                    timeout=CLOSE_TIMEOUT_SECONDS,
+                )
+        except (httpx2.HTTPError, TimeoutError) as error:
             logger.debug("Closing MCP session failed: %s", error)
         finally:
             self._session_id = None

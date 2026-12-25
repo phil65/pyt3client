@@ -352,13 +352,30 @@ def test_logout_revokes_when_supported(logged_in: Path) -> None:
 
 
 def test_wait_until_output(logged_in: Path, server: FakeMcpServer) -> None:
-    server.tools["t3_thread_wait"] = lambda _args: tool_result({
-        "threadId": "t1",
-        "runId": "r1",
-        "status": "completed",
-        "timedOut": False,
-        "output": {"answer": 42},
-    })
+    def wait_handler(args: dict[str, Any]) -> dict[str, Any]:
+        if args.get("untilOutput"):
+            return tool_result({
+                "threadId": "t1",
+                "runId": "r1",
+                "status": "completed",
+                "timedOut": False,
+                "output": {"answer": 42},
+            })
+        if args.get("untilDelegatedWorkSettled"):
+            return tool_result({
+                "threadId": "t1",
+                "runId": "r1",
+                "status": "completed",
+                "timedOut": True,
+            })
+        return tool_result({
+            "threadId": "t1",
+            "runId": "r1",
+            "status": "completed",
+            "timedOut": False,
+        })
+
+    server.tools["t3_thread_wait"] = wait_handler
     result = invoke(server, "wait", "t1", "--until-output", "--json")
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["output"] == {"answer": 42}
@@ -978,3 +995,125 @@ def test_project_clone_uses_long_read_timeout_and_accepts_override(
     assert custom.exit_code == 0, custom.output
     custom_req = server.requests[-2]
     assert custom_req.extensions["timeout"]["read"] == 900.0
+
+
+def test_wait_exits_2_when_pending_request_blocks_running_run(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#8: exit code 2 is returned when pendingRequestCount > 0 even while status is running."""
+    server.tools["t3_thread_wait"] = waited("running", timed_out=True)
+    server.tools["t3_thread_read"] = lambda _args: tool_result({
+        "thread": thread_state("running") | {"pendingRequestCount": 1},
+        "recentRuns": [],
+        "items": [],
+        "nextPosition": None,
+        "hasMore": False,
+    })
+    res = invoke(server, "wait", "t1", "--timeout", "0.1")
+    assert res.exit_code == 2, res.output
+    started = invoke(server, "start", "p1", "hi", "--wait", "--timeout", "0.1", "--json")
+    assert started.exit_code == 2, started.output
+    assert json.loads(started.stdout)["reply"] is None
+
+
+def test_send_wait_does_not_print_earlier_reply_on_failure_or_timeout(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#15: send --wait must not return an earlier run's reply when the new run fails/times out."""
+    server.tools["t3_thread_send"] = lambda _args: tool_result({
+        "threadId": "t1",
+        "messageId": "m2",
+        "runId": "r2",
+        "status": "starting",
+        "delivery": "started",
+    })
+    server.tools["t3_thread_wait"] = lambda _args: tool_result({
+        "threadId": "t1",
+        "runId": "r2",
+        "status": "failed",
+        "timedOut": False,
+    })
+    server.tools["t3_thread_read"] = lambda _args: tool_result({
+        "thread": thread_state("failed"),
+        "recentRuns": [],
+        "items": [item(0, "assistant_message", "OLD ANSWER", run_id="r1")],
+        "nextPosition": None,
+        "hasMore": False,
+    })
+    res = invoke(server, "send", "t1", "new question", "--wait")
+    assert res.exit_code == 1
+    assert "OLD ANSWER" not in res.stdout
+    as_json = invoke(server, "send", "t1", "new question", "--wait", "--json")
+    assert as_json.exit_code == 1
+    assert json.loads(as_json.stdout)["reply"] is None
+
+
+def test_long_messages_are_fetched_in_full_for_wait_and_show(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#25: truncated assistant/user messages follow nextTextOffset to full length."""
+    full_text = "A" * 500 + "B" * 700
+
+    def read_long(arguments: dict[str, Any]) -> dict[str, Any]:
+        if arguments.get("itemId") == "i1":
+            offset = arguments.get("textOffset", 0)
+            chunk = full_text[offset : offset + 400]
+            next_off = offset + len(chunk)
+            truncated = next_off < len(full_text)
+            return tool_result({
+                "thread": thread_state(),
+                "recentRuns": [],
+                "items": [
+                    item(1, "assistant_message", chunk)
+                    | {
+                        "textTruncated": truncated,
+                        "nextTextOffset": next_off if truncated else None,
+                    }
+                ],
+                "nextPosition": None,
+                "hasMore": False,
+            })
+        return tool_result({
+            "thread": thread_state(),
+            "recentRuns": [],
+            "items": [
+                item(1, "assistant_message", full_text[:500])
+                | {"textTruncated": True, "nextTextOffset": 500}
+            ],
+            "nextPosition": None,
+            "hasMore": False,
+        })
+
+    server.tools["t3_thread_read"] = read_long
+    waited_res = invoke(server, "start", "p1", "hi", "--wait")
+    assert waited_res.exit_code == 0, waited_res.output
+    assert waited_res.stdout.strip() == full_text
+
+    shown = invoke(server, "show", "t1")
+    assert shown.exit_code == 0, shown.output
+    assert f"[assistant] {full_text}" in shown.stdout
+    assert " …" not in shown.stdout
+
+
+def test_wait_with_output_schema_exits_1_when_completed_without_output(
+    logged_in: Path, server: FakeMcpServer
+) -> None:
+    """#26: --wait --output-schema prints reply, reports missing output on stderr, and exits 1."""
+    server.tools["t3_thread_wait"] = lambda _args: tool_result({
+        "threadId": "t1",
+        "runId": "r1",
+        "status": "completed",
+        "timedOut": False,
+    })
+    res = invoke(
+        server,
+        "start",
+        "p1",
+        "Count TODOs",
+        "--wait",
+        "--output-schema",
+        '{"type": "object"}',
+    )
+    assert res.exit_code == 1, res.output
+    assert "PONG" in res.stdout
+    assert "completed without the requested output" in res.stderr

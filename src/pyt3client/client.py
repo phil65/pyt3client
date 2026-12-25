@@ -2,8 +2,9 @@
 
 # The generated `models.tools` (about 4k lines) is the bulk of `import pyt3client` and
 # is only needed once a tool is called: imported lazily on 3.15+ (PEP 810; no-op on 3.14).
-__lazy_modules__ = ["pyt3client.models.tools"]
+__lazy_modules__ = ["pyt3client.models.tools", "pyt3client.models.wait"]
 
+import asyncio
 import json
 import time
 from typing import TYPE_CHECKING, Self
@@ -12,9 +13,10 @@ import httpx2
 from pydantic import JsonValue, SecretStr, ValidationError
 
 from pyt3client.auth import fetch_descriptor
-from pyt3client.errors import T3ProtocolError, T3ToolError
+from pyt3client.errors import T3ConnectionError, T3HttpError, T3ProtocolError, T3ToolError
 from pyt3client.mcp import McpHttpSession, scrub_surrogates
-from pyt3client.models.tools import THREAD_WAIT, ThreadWaitInput
+from pyt3client.models.tools import THREAD_READ, THREAD_WAIT, ThreadReadInput, ThreadWaitInput
+from pyt3client.models.wait import ThreadWaitResult
 
 
 if TYPE_CHECKING:
@@ -30,17 +32,24 @@ if TYPE_CHECKING:
     from pyt3client.tool import ToolSpec
 
 
-MAX_WAIT_CHUNK_SECONDS = 45.0
+MAX_WAIT_CHUNK_SECONDS = 15.0
 """Longest single `t3_thread_wait` call `wait_for_thread` makes.
 
-Matches upstream `MAX_WAIT_TIMEOUT_MS` (45_000 in `OrchestratorMcpService.ts`).
-`/mcp` sends nothing while a wait is open, and T3 Connect's edge drops idle
-requests after about 100 s, so upstream splits forwarded waits into chunks
-(see "Peer links" in docs/internals/remote.md upstream).
+Matches upstream CLI's 15 s slice (`WAIT_SLICE_MS` in `apps/server/src/cli/thread.ts`)
+so pending approvals and questions are noticed promptly while staying well under the
+45 s server limit and T3 Connect's ~100 s idle timeout.
 """
 
 _WAIT_SLACK_SECONDS = 30.0
 """Extra HTTP read time beyond a wait's own timeout, for server-side overhead."""
+
+WAIT_RETRY_WINDOW_SECONDS = 120.0
+"""How long `wait_for_thread` retries transient drops / 502 / 503 once connected."""
+
+WAIT_RETRY_DELAY_SECONDS = 2.0
+"""Pause between transient retries inside `wait_for_thread`."""
+
+_TRANSIENT_HTTP_STATUSES = frozenset({502, 503})
 
 
 class T3Client:
@@ -145,9 +154,11 @@ class T3Client:
 
     async def aclose(self) -> None:
         """End the MCP session and close the HTTP client if this instance owns it."""
-        await self._session.close()
-        if self._owns_http:
-            await self._http.aclose()
+        try:
+            await self._session.close()
+        finally:
+            if self._owns_http:
+                await self._http.aclose()
 
     @property
     def server_info(self) -> dict[str, JsonValue] | None:
@@ -225,13 +236,15 @@ class T3Client:
         until_delegated_work_settled: bool = False,
         until_output: bool = False,
         environment_id: str | None = None,
-    ) -> ThreadWaitOutput:
+    ) -> ThreadWaitResult:
         """Wait until a thread's run ends, for longer than one HTTP request may stay idle.
 
         Repeats `t3_thread_wait` in chunks of at most `MAX_WAIT_CHUNK_SECONDS`.
         A run ends as `completed`, `failed`, `cancelled`, `interrupted` or
-        `rolled_back`; an idle thread returns at once. Timing out does not stop
-        the run: the result then has `timed_out=True` and the latest status.
+        `rolled_back`; an idle thread returns at once. If a slice times out while
+        the thread has a pending approval or question, returns with
+        `needs_input=True`. Timing out does not stop the run: the result then has
+        `timed_out=True` and the latest status.
 
         Args:
             thread_id: Thread to wait on.
@@ -241,30 +254,119 @@ class T3Client:
             until_delegated_work_settled: Also wait for the run's subagents and
                 background tasks; `result_run` then names the run with the answer.
             until_output: Also wait for the typed `output` requested via
-                `output_schema`, which a later turn may submit.
+                `output_schema`, which a later turn may submit; stops once the run
+                and any delegated work have settled even if no output was submitted.
             environment_id: Linked environment the thread lives in, if not this one.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
+        answered_once = False
+        retry_deadline: float | None = None
+
+        async def call_resilient[InputT: BaseModel, OutputT: BaseModel](
+            tool: ToolSpec[InputT, OutputT], params: InputT, call_timeout: float | None
+        ) -> OutputT:
+            nonlocal answered_once, retry_deadline
+            while True:
+                try:
+                    value = await self.call(tool, params, timeout=call_timeout)
+                except (T3ConnectionError, T3HttpError) as error:
+                    if (
+                        isinstance(error, T3HttpError)
+                        and error.status not in _TRANSIENT_HTTP_STATUSES
+                    ):
+                        raise
+                    if not answered_once:
+                        raise
+                    now = time.monotonic()
+                    if deadline is not None and now >= deadline:
+                        raise
+                    if retry_deadline is None:
+                        retry_deadline = now + WAIT_RETRY_WINDOW_SECONDS
+                    limit = (
+                        min(retry_deadline, deadline) if deadline is not None else retry_deadline
+                    )
+                    if now >= limit:
+                        raise
+                    await asyncio.sleep(min(WAIT_RETRY_DELAY_SECONDS, limit - now))
+                    continue
+                answered_once = True
+                retry_deadline = None
+                return value
+
+        async def wait_once(
+            chunk_seconds: float,
+            *,
+            wait_until_output: bool,
+            wait_until_delegated: bool,
+        ) -> ThreadWaitOutput:
+            # The server requires 1..45000 ms; a zero or sub-ms remainder still checks once.
+            params = ThreadWaitInput(thread_id=thread_id, timeout_ms=max(1, chunk_seconds * 1000))
+            if run_id is not None:
+                params.run_id = run_id
+            if wait_until_delegated:
+                params.until_delegated_work_settled = True
+            if wait_until_output:
+                params.until_output = True
+            if environment_id is not None:
+                params.environment_id = environment_id
+            return await call_resilient(
+                THREAD_WAIT, params, call_timeout=chunk_seconds + _WAIT_SLACK_SECONDS
+            )
+
+        async def has_pending_requests() -> bool:
+            read_params = ThreadReadInput(thread_id=thread_id, limit=1, run_limit=1)
+            if environment_id is not None:
+                read_params.environment_id = environment_id
+            read = await call_resilient(THREAD_READ, read_params, call_timeout=None)
+            return read.thread.pending_request_count > 0
+
+        waiting_for_output = False
         while True:
             chunk = MAX_WAIT_CHUNK_SECONDS
             if deadline is not None:
                 chunk = min(chunk, max(deadline - time.monotonic(), 0.0))
-            # The server requires 1..45000 ms; a zero or sub-ms remainder still checks once.
-            params = ThreadWaitInput(thread_id=thread_id, timeout_ms=max(1, chunk * 1000))
-            if run_id is not None:
-                params.run_id = run_id
-            if until_delegated_work_settled:
-                params.until_delegated_work_settled = True
-            if until_output:
-                params.until_output = True
-            if environment_id is not None:
-                params.environment_id = environment_id
-            result = await self.call(THREAD_WAIT, params, timeout=chunk + _WAIT_SLACK_SECONDS)
-            if not result.timed_out:
-                return result
-            if deadline is not None and time.monotonic() >= deadline:
-                return result
-            run_id = result.run_id or run_id
+            result = await wait_once(
+                chunk,
+                wait_until_output=waiting_for_output,
+                wait_until_delegated=until_delegated_work_settled,
+            )
+            run_id = run_id or result.run_id
+
+            if result.timed_out:
+                if await has_pending_requests():
+                    recheck = await wait_once(
+                        0.001,
+                        wait_until_output=waiting_for_output,
+                        wait_until_delegated=until_delegated_work_settled,
+                    )
+                    if recheck.timed_out:
+                        return ThreadWaitResult.from_wait(recheck, needs_input=True)
+                    result = recheck
+                elif waiting_for_output:
+                    probe = await wait_once(
+                        0.001, wait_until_output=False, wait_until_delegated=True
+                    )
+                    if not probe.timed_out:
+                        return ThreadWaitResult.from_wait(probe)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return ThreadWaitResult.from_wait(result)
+                    continue
+                elif deadline is not None and time.monotonic() >= deadline:
+                    return ThreadWaitResult.from_wait(result)
+                else:
+                    continue
+
+            if until_output and result.status == "completed" and result.output is None:
+                probe = await wait_once(0.001, wait_until_output=False, wait_until_delegated=True)
+                if not probe.timed_out:
+                    result = probe if probe.output is not None else result
+                elif deadline is not None and time.monotonic() >= deadline:
+                    result = probe
+                else:
+                    waiting_for_output = True
+                    continue
+
+            return ThreadWaitResult.from_wait(result)
 
 
 def _payload(tool: str, result: CallToolResult) -> JsonValue:
