@@ -11,7 +11,7 @@ import sys
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn, Protocol
 
 import httpx2
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, ValidationError
 import typer
 
 from pyt3client import credentials as store
@@ -130,6 +130,15 @@ def fail(message: str, *, hint: str | None = None, code: int = EXIT_FAILED) -> N
     if hint:
         typer.echo(f"hint: {hint}", err=True)
     raise typer.Exit(code)
+
+
+def fail_validation(error: ValidationError) -> NoReturn:
+    """Turn a pydantic `ValidationError` from CLI inputs into a single-line error."""
+    details = "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'input'}: {item['msg']}"
+        for item in error.errors(include_url=False)
+    )
+    fail(f"invalid value: {details}")
 
 
 def read_message(message: str) -> str:
@@ -318,6 +327,8 @@ def run_mcp(ctx: typer.Context, operation: Callable[[T3Client], Awaitable[int]])
         fail(f"protocol: {error}")
     except T3Error as error:
         fail(str(error))
+    except ValidationError as error:
+        fail_validation(error)
     except httpx2.HTTPError as error:
         fail(f"cannot reach {alias!r} at {credentials.base_url}: {error}")
     raise typer.Exit(code)
@@ -359,6 +370,8 @@ def run_native(
         fail(f"protocol: {error}")
     except T3Error as error:
         fail(str(error))
+    except ValidationError as error:
+        fail_validation(error)
     except httpx2.HTTPError as error:
         fail(f"cannot reach {alias!r} at {credentials.base_url}: {error}")
     except KeyboardInterrupt:

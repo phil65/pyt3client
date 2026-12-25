@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING, Annotated, Literal
 
+from pydantic import ValidationError
 import typer
 
 from pyt3client.cli._common import (
@@ -9,6 +10,7 @@ from pyt3client.cli._common import (
     JsonFlag,
     echo_json,
     fail,
+    fail_validation,
     read_json_value,
     read_message,
     resolve_project,
@@ -96,14 +98,16 @@ def schedule_create(
     prompt: Annotated[str, typer.Argument(help="Prompt to run; `-` reads stdin.")],
     title: Annotated[str | None, typer.Option(help="Task title.")] = None,
     every_seconds: Annotated[
-        int | None, typer.Option("--every", help="Interval schedule in seconds.")
+        int | None, typer.Option("--every", min=60, help="Interval schedule in seconds (min 60).")
     ] = None,
     at: Annotated[
         str | None, typer.Option("--at", help="Fixed daily time (`HH:MM`, 24-hour local).")
     ] = None,
     weekday: Annotated[
         list[int] | None,
-        typer.Option("--weekday", help="Weekday 0=Sun..6=Sat for `--at` (repeatable)."),
+        typer.Option(
+            "--weekday", min=0, max=6, help="Weekday 0=Sun..6=Sat for `--at` (repeatable)."
+        ),
     ] = None,
     once: Annotated[
         str | None, typer.Option("--once", help="One-shot ISO-8601 run timestamp.")
@@ -123,18 +127,21 @@ def schedule_create(
     )
     if kinds != 1:
         fail("pass exactly one of --every, --at, --once, or --webhook")
-    if every_seconds is not None:
-        schedule = ScheduleTaskInputSchedule(type="interval", every_ms=every_seconds * 1000)
-    elif at is not None:
-        schedule = ScheduleTaskInputSchedule(
-            type="fixed_time",
-            time_of_day=at,
-            weekdays=weekday or None,
-        )
-    elif once is not None:
-        schedule = ScheduleTaskInputSchedule(type="once", run_at=once)
-    else:
-        schedule = ScheduleTaskInputSchedule(type="webhook")
+    try:
+        if every_seconds is not None:
+            schedule = ScheduleTaskInputSchedule(type="interval", every_ms=every_seconds * 1000)
+        elif at is not None:
+            schedule = ScheduleTaskInputSchedule(
+                type="fixed_time",
+                time_of_day=at,
+                weekdays=weekday or None,
+            )
+        elif once is not None:
+            schedule = ScheduleTaskInputSchedule(type="once", run_at=once)
+        else:
+            schedule = ScheduleTaskInputSchedule(type="webhook")
+    except ValidationError as error:
+        fail_validation(error)
     text = read_message(prompt)
 
     async def go(t3: T3Client) -> int:
@@ -225,13 +232,15 @@ def workflow_list(
         params = WorkflowInput(action="list")
         if status is not None:
             params.status = status
-        if workflow_name is not None:
-            params.workflow = workflow_name
         if tag is not None:
             params.tag = tag
         if subject is not None:
             params.subject = subject
         result = await t3.call(WORKFLOW, params)
+        if workflow_name is not None and result.runs is not None:
+            result = result.model_copy(
+                update={"runs": [r for r in result.runs if r.workflow == workflow_name]}
+            )
         if as_json:
             echo_json(result)
             return EXIT_OK
@@ -272,12 +281,12 @@ def workflow_show(
 def workflow_start(
     ctx: typer.Context,
     workflow_name: Annotated[str, typer.Argument(help="Workflow name.")],
+    idempotency_key: Annotated[
+        str, typer.Option("--key", help="Idempotency key (same key returns same run).")
+    ],
     input_json: Annotated[
         str | None,
         typer.Option("--input", help="Workflow input as JSON, `@file.json`, or `-` (stdin)."),
-    ] = None,
-    idempotency_key: Annotated[
-        str | None, typer.Option("--key", help="Idempotency key (same key returns same run).")
     ] = None,
     as_json: JsonFlag = False,
 ) -> None:
@@ -287,11 +296,11 @@ def workflow_start(
     )
 
     async def go(t3: T3Client) -> int:
-        params = WorkflowInput(action="start", workflow=workflow_name)
+        params = WorkflowInput(
+            action="start", workflow=workflow_name, idempotency_key=idempotency_key
+        )
         if payload is not None:
             params.input = payload
-        if idempotency_key is not None:
-            params.idempotency_key = idempotency_key
         result = await t3.call(WORKFLOW, params)
         if as_json or result.run is None:
             echo_json(result)
@@ -305,22 +314,47 @@ def workflow_start(
 @workflow_app.command("signal")
 def workflow_signal(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Workflow run id.")],
-    channel: Annotated[str, typer.Argument(help="Signal channel name.")],
+    run_id: Annotated[str | None, typer.Argument(help="Workflow run id.")] = None,
+    wait: Annotated[
+        str | None, typer.Argument(help="Wait/question name (from `pyt3 workflow questions`).")
+    ] = None,
+    *,
     value_json: Annotated[
-        str | None,
+        str,
         typer.Option("--value", help="Signal payload as JSON, `@file.json`, or `-` (stdin)."),
+    ],
+    workflow_name: Annotated[
+        str | None, typer.Option("--workflow", help="Target workflow name (with --channel).")
+    ] = None,
+    channel: Annotated[
+        str | None, typer.Option("--channel", help="Target signal channel (with --workflow).")
     ] = None,
     signal_id: Annotated[str | None, typer.Option("--id", help="Idempotent signal id.")] = None,
     as_json: JsonFlag = False,
 ) -> None:
-    """Deliver a signal to a workflow run."""
-    payload = read_json_value(value_json, label="signal value") if value_json is not None else None
+    """Deliver a signal by `RUN_ID WAIT` or by `--workflow` and `--channel`."""
+    by_run = run_id is not None or wait is not None
+    by_channel = workflow_name is not None or channel is not None
+    if by_run and by_channel:
+        fail("pass either RUN_ID WAIT or --workflow and --channel, not both")
+    if by_run:
+        if run_id is None or wait is None:
+            fail("pass both RUN_ID and WAIT")
+    elif by_channel:
+        if workflow_name is None or channel is None:
+            fail("pass both --workflow and --channel")
+    else:
+        fail("pass RUN_ID WAIT, or --workflow and --channel")
+    payload = read_json_value(value_json, label="signal value")
 
     async def go(t3: T3Client) -> int:
-        params = WorkflowInput(action="signal", run_id=run_id, channel=channel)
-        if payload is not None:
-            params.value = payload
+        params = WorkflowInput(action="signal", value=payload)
+        if by_run:
+            params.run_id = run_id
+            params.wait = wait
+        else:
+            params.workflow = workflow_name
+            params.channel = channel
         if signal_id is not None:
             params.signal_id = signal_id
         result = await t3.call(WORKFLOW, params)
@@ -339,10 +373,11 @@ def workflow_questions(
     """List pending workflow questions."""
 
     async def go(t3: T3Client) -> int:
-        params = WorkflowInput(action="questions")
-        if run_id is not None:
-            params.run_id = run_id
-        result = await t3.call(WORKFLOW, params)
+        result = await t3.call(WORKFLOW, WorkflowInput(action="questions"))
+        if run_id is not None and result.questions is not None:
+            result = result.model_copy(
+                update={"questions": [q for q in result.questions if q.run_id == run_id]}
+            )
         echo_json(result)
         return EXIT_OK
 

@@ -9,12 +9,23 @@ Exit codes follow upstream `t3 thread ... --wait`: 0 when the run completed,
 agent waits for an answer or approval, and 3 when `--timeout` ran out first.
 """
 
+from contextlib import suppress
+import io
+import sys
 from typing import Annotated
 
 import typer
 
 from pyt3client.cli import auth, automation, env, forge, projects, threads, tools
 from pyt3client.cli._common import Runtime
+
+
+def _ensure_utf8_streams() -> None:
+    """Use UTF-8 on non-interactive streams so piped emoji/Unicode works on Windows <3.15."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            with suppress(AttributeError, OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 app = typer.Typer(
@@ -34,6 +45,7 @@ def main(
     ] = None,
 ) -> None:
     """Drive T3 Code environments (local or remote) over MCP and native WebSocket RPC."""
+    _ensure_utf8_streams()
     runtime = ctx.obj if isinstance(ctx.obj, Runtime) else Runtime()
     runtime.env = env_alias
     ctx.obj = runtime
