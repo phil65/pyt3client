@@ -1,0 +1,108 @@
+/// The WebSockets of the native client, as a service, so that a test can stand in for the server.
+namespace t3
+
+pub service Sockets {
+    /// Opens a WebSocket at a `ws` or `wss` URL, and gives a number for it.
+    fn dial(url: str) -> u64 fails { Error }
+    /// Sends a text message.
+    fn send(socket: u64, text: str) fails { Error }
+    /// The next text message, or `.None` if none came within `timeout_ms`. Fails once the connection has ended.
+    fn receive(socket: u64, timeout_ms: u64) -> Option<str> fails { Error }
+    fn hang_up(socket: u64)
+}
+
+const SEND_TIMEOUT_MS: u64 = 30_000
+
+priv struct Slots { next: u64, held: Vec<Slot> }
+
+priv struct Slot { id: u64, conn: http.WsConn }
+
+/// WebSockets over the network. T3 Code usually runs on this machine or in a private network, so this allows both
+/// `ws` and private addresses.
+pub layer Sockets.Live: Sockets needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    let slots: std.sync.Mutex<Slots> = std.sync.Mutex.new(Slots { next: 1, held: Vec.new_linear() })
+    defer abort_all(move slots)
+
+    fn dial(url: str) -> u64 fails { Error } {
+        let limits = http.WsClientConfig { max_frame_bytes: MAX_BODY, max_message_bytes: MAX_BODY, max_header_bytes: 65_536 }
+        let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true, connect_timeout_ms: 30_000, client: limits }
+        // Without the query, which holds the ticket.
+        let conn = try { http.WsConn.connect(url, [], .None, config)? } catch { e => fail Error.Connection("websocket: ${bare_url(url)}: ${without_url(e)}") }
+        keep(slots, 0, move conn)
+    }
+    fn send(socket: u64, text: str) fails { Error } {
+        let conn = borrow(slots, socket)?
+        let sent = try conn.send_text(text, later(SEND_TIMEOUT_MS))
+        let _ = keep(slots, socket, move conn)
+        if sent is .Err(e) { fail closed(e) }
+    }
+    fn receive(socket: u64, timeout_ms: u64) -> Option<str> fails { Error } {
+        let conn = borrow(slots, socket)?
+        let got = try next_text(mut conn, later(timeout_ms))
+        let _ = keep(slots, socket, move conn)
+        got?
+    }
+    fn hang_up(socket: u64) {
+        let conn = try borrow(slots, socket)
+        if move conn is .Ok(c) { c.close(http.WsClose.normal(), 2_000) }
+    }
+}
+
+/// Takes a connection out while it is used, so that others can be used at the same time.
+priv fn borrow(slots: std.sync.Mutex<Slots>, id: u64) -> http.WsConn fails { Error } {
+    let found: Option<http.WsConn> = slots.with { mut s =>
+        let at: Option<u64> = .None
+        for i in 0..s.held.len_linear() { if s.held[i].id == id { at = .Some(i) } }
+        let .Some(i) = at else { return Option<http.WsConn>.None }
+        let taken: Result<Slot, NotFound> = try s.held.swap_remove(i)
+        if move taken is .Ok(slot) { let Slot { conn, .. } = move slot; Option.Some(conn) } else { Option.None }
+    }
+    match move found { .Some(c) => c, .None => fail .Rpc { tag: "socket", message: "the connection is closed", cause: .None } }
+}
+
+/// Puts a connection back, or a new one in with the number 0. Gives its number.
+priv fn keep(slots: std.sync.Mutex<Slots>, id: u64, move conn: http.WsConn) -> u64 {
+    slots.with { mut s =>
+        let number = if id == 0 { s.next += 1; s.next - 1 } else { id }
+        s.held.push_linear(Slot { id: number, conn: move conn })
+        number
+    }
+}
+
+priv fn abort_all(move slots: std.sync.Mutex<Slots>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Slots { held, .. } = std.sync.Mutex.into_inner(move slots)
+    (move held).drain_with { move s => let Slot { conn, .. } = move s; conn.abort() }
+}
+
+priv fn next_text(mut conn: http.WsConn, deadline: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error } {
+    loop {
+        let got: Result<Option<http.WsEvent>, http.WsConnError> = try conn.next_event(deadline)
+        match move got {
+            .Ok(.Some(.Message(.Text(text)))) => return .Some(text)
+            .Ok(.Some(.Closed(how))) => fail closed_by(how)
+            .Ok(.Some(_)) => {}
+            .Ok(.None) => fail .Rpc { tag: "socket", message: "the connection closed", cause: .None }
+            .Err(.Transport(.Timeout)) => return .None
+            .Err(e) => fail closed(e)
+        }
+        // Pings and the like must not make the wait longer.
+        if std.sys.Clock.now() >= deadline { return .None }
+        continue
+    }
+}
+
+priv fn closed(e: http.WsConnError) -> Error { .Rpc { tag: "socket", message: "the connection closed: $e", cause: .None } }
+
+priv fn closed_by(how: http.WsClosed) -> Error {
+    let why = if how is .Clean(.Status { code, reason }) { if reason == "" { ": code $code" } else { ": code $code, $reason" } } else { "" }
+    .Rpc { tag: "socket", message: "the connection closed$why", cause: .None }
+}
+
+/// Some of these errors quote the URL, and it holds a ticket.
+priv fn without_url(e: http.WsConnError) -> str {
+    match e {
+        .Transport(.BadUrl) | .Transport(.Insecure) | .Protocol(.BadUrl) => "not a usable address"
+        _ => "$e"
+    }
+}

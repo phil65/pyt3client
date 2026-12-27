@@ -1,0 +1,50 @@
+/// What can go wrong. No message holds a token: what a server sent is quoted only where it is an error text.
+namespace t3
+
+@derive(std.Eq, std.Show)
+pub enum Error {
+    /// The server answered with an unexpected HTTP status.
+    Http { what: str, status: u16, body: str }
+    /// The server could not be reached, or the connection broke or took too long.
+    Connection(str)
+    /// Signing in failed, or the server does not accept the credential any more.
+    Auth(str)
+    /// The server answered in a shape that this library does not understand. Usually it is another version.
+    Protocol(str)
+    /// The server rejected a request, with a JSON-RPC error: there is no such tool, or its arguments are wrong.
+    Mcp { method: str, code: i64, message: str }
+    /// A tool ran and refused, such as with the code `thread_not_found` or `capability_denied`. The codes are those of
+    /// `OrchestratorMcpFailure` in upstream's packages/contracts/src/orchestratorMcp.ts, and newer servers may have more.
+    Tool { tool: str, code: str, message: str }
+    /// A native request failed, or its socket closed. `cause` is the failure as the server wrote it, in JSON.
+    Rpc { tag: str, message: str, cause: Option<str> }
+}
+
+/// One line for people.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Http { what, status, body } => "$what (HTTP $status): ${cut(body, 500)}"
+        .Connection(why) | .Auth(why) | .Protocol(why) => why.clone()
+        .Mcp { method, code, message } => "$method: JSON-RPC error $code: $message"
+        .Tool { tool, code, message } => "$tool: $code: $message"
+        .Rpc { tag, message, .. } => "$tag: $message"
+    }
+}
+
+/// The first `max` characters.
+pub fn cut(text: str, max: u64) -> str {
+    let end: u64 = 0
+    let seen: u64 = 0
+    while end < text.len() && seen < max {
+        end += 1
+        while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+        seen += 1
+    }
+    text[0..end].clone()
+}
+
+/// How `bad` JSON differs from what `what` should be, without quoting it.
+priv fn misshapen(what: str, bad: std.json.Bad) -> Error {
+    let place: str = if bad.field is .Some(f) { "`$f`" } else { "it" }
+    .Protocol("$what: $place should be ${bad.expected}, found ${bad.found}")
+}

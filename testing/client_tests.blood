@@ -1,0 +1,314 @@
+/// The client of `/mcp`, against [[Fake]].
+namespace t3.testing
+
+const EMPTY_LIST: str = "{\"projectId\":null,\"currentThreadId\":null,\"threads\":[],\"nextCursor\":null,\"total\":0}"
+
+priv fn client() -> t3.Client { t3.Client.new(URL, TOKEN) }
+
+priv fn waited(rest: str) -> str { ok("{\"threadId\":\"t1\",$rest}") }
+
+/// A thread as `t3_thread_read` gives it.
+priv fn thread_read(pending: u64) -> str {
+    ok("{\"thread\":{\"threadId\":\"t1\",\"projectId\":\"p1\",\"title\":\"t\",\"createdBy\":\"agent\",\"creationSource\":\"mcp\",\"status\":\"running\",\"latestRunId\":\"r1\",\"activeRunId\":\"r1\",\"providerInstanceId\":\"claudeAgent\",\"model\":\"claude-haiku-5-5\",\"runtimeMode\":\"auto\",\"interactionMode\":\"default\",\"linkedPullRequest\":null,\"titleRegeneration\":null,\"branch\":null,\"worktreePath\":null,\"parentThreadId\":null,\"relationshipToParent\":null,\"runCount\":1,\"itemCount\":1,\"pendingRequestCount\":$pending,\"archived\":false,\"settled\":false,\"settledAt\":null,\"snoozed\":false,\"snoozedUntil\":null,\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-01-01T00:00:00Z\"},\"recentRuns\":[],\"items\":[],\"nextPosition\":null,\"hasMore\":false}")
+}
+
+test "a typed call" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", ok(EMPTY_LIST))
+        let c = client()
+        let r = c.call(t3.thread_list(t3.ThreadListInput { all_projects: .Some(true), limit: .Some(5) }))?
+        assert r.total == 0 && r.threads.len() == 0
+        assert c.server_info is .Some(i) && i.encode() == "{\"name\":\"T3 Code\",\"version\":\"test\"}"
+        // What is not set is not sent.
+        assert calls_of("t3_thread_list") == ["{\"allProjects\":true,\"limit\":5}"]
+        assert Control.world().sessions_opened == 1
+        c.close()
+        assert Control.world().session == ""
+    }
+}
+
+test "answers as an event stream" {
+    provide { std.sys.Clock.Test, Fake } {
+        Control.set(World { sse: true })
+        answer("t3_thread_list", ok(EMPTY_LIST))
+        let c = client()
+        assert c.call(t3.thread_list(t3.ThreadListInput {}))?.total == 0
+    }
+}
+
+test "a tool without an output schema answers in text only" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_pending_request", text_only("{\"requests\":[]}"))
+        let c = client()
+        assert c.call(t3.pending_request(t3.PendingRequestInput { action: .List }))?.encode() == "{\"requests\":[]}"
+    }
+}
+
+test "a refusal has its code" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_read", refusal("thread_not_found", "Thread nope is no longer available."))
+        let c = client()
+        let got = try c.call(t3.thread_read(t3.ThreadReadInput { thread_id: "nope" }))
+        assert got is .Err(.Tool { tool, code, .. }) && tool == "t3_thread_read" && code == "thread_not_found"
+    }
+}
+
+test "a refusal without JSON is an orchestration error" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", "{\"content\":[{\"type\":\"text\",\"text\":\"Something broke\"}],\"isError\":true}")
+        let c = client()
+        let got = try c.call_raw("t3_thread_list", std.json.object().finish())
+        assert got is .Err(.Tool { code, message, .. }) && code == "orchestration_error" && message == "Something broke"
+    }
+}
+
+test "an unknown tool is a JSON-RPC error" {
+    provide { std.sys.Clock.Test, Fake } {
+        let c = client()
+        let got = try c.call_raw("t3_does_not_exist", std.json.object().finish())
+        assert got is .Err(.Mcp { code, .. }) && code == -32602
+    }
+}
+
+test "a result of another shape" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", ok("{\"unexpected\":true}"))
+        let c = client()
+        let got = try c.call(t3.thread_list(t3.ThreadListInput {}))
+        assert got is .Err(.Protocol(why)) && why.contains("the server may be newer")
+    }
+}
+
+test "prose is returned as it is" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_html_render", "{\"content\":[{\"type\":\"text\",\"text\":\"Rendered.\"}]}")
+        let c = client()
+        assert c.call_raw("t3_html_render", std.json.object().finish())?.as_str() == .Some("Rendered.")
+    }
+}
+
+test "a new session after a restart of the server" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", ok(EMPTY_LIST))
+        let c = client()
+        let _ = c.call(t3.thread_list(t3.ThreadListInput {}))?
+        let w = Control.world()
+        w.drop_session_once = true
+        Control.set(w)
+        let _ = c.call(t3.thread_list(t3.ThreadListInput {}))?
+        assert Control.world().sessions_opened == 2
+        assert calls_of("t3_thread_list").len() == 2
+    }
+}
+
+test "a session whose second message failed is not used" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", ok(EMPTY_LIST))
+        fault(Fault { when: "notifications/initialized", how: .Status { code: 503, body: "busy" } })
+        let c = client()
+        assert (try c.call(t3.thread_list(t3.ThreadListInput {}))) is .Err(.Http { status, body, .. }) && status == 503 && body == "busy"
+        assert c.call(t3.thread_list(t3.ThreadListInput {}))?.total == 0
+        assert Control.world().sessions_opened == 2
+    }
+}
+
+test "a token that the server does not accept" {
+    provide { std.sys.Clock.Test, Fake } {
+        let c = t3.Client.new(URL, "revoked")
+        let got = try c.call(t3.thread_list(t3.ThreadListInput {}))
+        assert got is .Err(.Auth(why)) && why.contains("no longer accepts") && !why.contains("revoked\"")
+    }
+}
+
+test "every request names the mode limit, and none an origin" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", ok(EMPTY_LIST))
+        let c = t3.Client.new(URL, TOKEN, mode_limit: .Some((t3.RuntimeMode.ApprovalRequired, t3.InteractionMode.Plan)))
+        let _ = c.call(t3.thread_list(t3.ThreadListInput {}))?
+        c.close()
+        let seen = Control.world().seen
+        assert seen.len() == 4
+        for s in seen {
+            assert s.header("t3-mode-limit") == .Some("approval-required/plan")
+            assert s.header("origin").is_none()
+        }
+    }
+}
+
+test "the environment is checked before the token goes out" {
+    provide { std.sys.Clock.Test, Fake } {
+        let c = t3.Client.new(URL, TOKEN, environment_id: .Some("env-2"))
+        assert (try c.call(t3.thread_list(t3.ThreadListInput {}))) is .Err(.Auth(why)) && why.contains("answered as environment 'env-1', expected 'env-2'")
+        for s in Control.world().seen { assert s.header("authorization").is_none() }
+    }
+}
+
+test "an address that does not answer" {
+    for how in [Trouble.Refuse, Trouble.TimeOut] {
+        provide { std.sys.Clock.Test, Fake } {
+            fault(Fault { when: "initialize", how: how.clone() })
+            let c = client()
+            assert (try c.call(t3.thread_list(t3.ThreadListInput {}))) is .Err(.Connection(why)) && why.contains(URL)
+        }
+    }
+    provide { std.sys.Clock.Test, Fake } {
+        fault(Fault { when: "tools/call", how: .TimeOut })
+        let c = client()
+        assert (try c.call(t3.thread_list(t3.ThreadListInput {}))) is .Err(.Connection(_))
+    }
+    provide { std.sys.Clock.Test, Fake } {
+        fault(Fault { when: "/.well-known", how: .Refuse })
+        assert (try t3.fetch_descriptor(URL)) is .Err(.Connection(_))
+    }
+}
+
+test "the tools come in pages" {
+    provide { std.sys.Clock.Test, Fake } {
+        let names = ["t3_tool_$i" for i in 0..5u64]
+        for n in names { answer(n, ok("{}")) }
+        let w = Control.world()
+        w.page_size = 2
+        Control.set(w)
+        let c = client()
+        assert [t.name.clone() for t in c.list_tools()?] == names
+    }
+}
+
+test "half an emoji does no harm" {
+    for (sse, structured) in [(false, true), (true, true), (false, false)] {
+        provide { std.sys.Clock.Test, Fake } {
+            Control.set(World { sse })
+            let list = EMPTY_LIST.replace("\"projectId\":null", "\"projectId\":\"done \\ud83c\"")
+            answer("t3_thread_list", if structured { ok(list) } else { text_only(list) })
+            let c = client()
+            assert c.call(t3.thread_list(t3.ThreadListInput {}))?.project_id == .Some("done ?")
+        }
+    }
+}
+
+test "a newer server's members and values" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"hibernating\",\"timedOut\":false,\"mood\":{\"good\":true}"))
+        let c = client()
+        let r = c.call(t3.thread_wait(t3.ThreadWaitInput { thread_id: "t1", timeout_ms: .Some(1.0) }))?
+        assert r.status == .Other("hibernating")
+        assert r.extra.len() == 1 && r.extra[0].0 == "mood" && std.json.encode(r).contains("\"mood\":{\"good\":true}")
+    }
+}
+
+// --- Waiting ------------------------------------------------------------------------------------
+
+test "waiting goes on in chunks, for the run of the first one" {
+    provide { std.sys.Clock.Test, Fake } {
+        for _ in 0..2 { answer_once("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"running\",\"timedOut\":true")) }
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false"))
+        answer("t3_thread_read", thread_read(0))
+        let c = client()
+        let r = c.wait_for_thread("t1")?
+        assert r.result.status is .Completed && !r.needs_input
+        // The server decides on the run, and each call stays far below its limit of 45 s.
+        assert calls_of("t3_thread_wait") == ["{\"threadId\":\"t1\",\"timeoutMs\":15000.0}", "{\"threadId\":\"t1\",\"runId\":\"r1\",\"timeoutMs\":15000.0}", "{\"threadId\":\"t1\",\"runId\":\"r1\",\"timeoutMs\":15000.0}"]
+    }
+}
+
+test "waiting until there is an output" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer_when("t3_thread_wait", "untilOutput", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false,\"output\":{\"ok\":true}"))
+        answer_when("t3_thread_wait", "untilDelegatedWorkSettled", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":true"))
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false"))
+        let c = client()
+        let r = c.wait_for_thread("t1", until_output: true)?
+        assert r.result.output is .Some(v) && v.encode() == "{\"ok\":true}"
+        let calls = calls_of("t3_thread_wait")
+        assert calls[calls.len() - 1].contains("\"untilOutput\":true")
+    }
+}
+
+test "waiting for an output ends when all has settled without one" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer_when("t3_thread_wait", "untilOutput", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":true"))
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false"))
+        answer("t3_thread_read", thread_read(0))
+        let c = client()
+        let r = c.wait_for_thread("t1", run_id: .Some("r1"), until_output: true)?
+        assert r.result.status is .Completed && !r.result.timed_out && r.result.output.is_none()
+        assert calls_of("t3_thread_wait").len() <= 5
+    }
+}
+
+test "waiting without time asks once" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"running\",\"timedOut\":true"))
+        answer("t3_thread_read", thread_read(0))
+        let c = client()
+        let r = c.wait_for_thread("t1", run_id: .Some("r1"), timeout_ms: .Some(0))?
+        assert r.result.timed_out
+        assert calls_of("t3_thread_wait") == ["{\"threadId\":\"t1\",\"runId\":\"r1\",\"timeoutMs\":1.0}"]
+    }
+}
+
+test "waiting ends when the thread asks something" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"running\",\"timedOut\":true"))
+        answer("t3_thread_read", thread_read(1))
+        let c = client()
+        assert c.wait_for_thread("t1", run_id: .Some("r1"))?.needs_input
+        let calls = calls_of("t3_thread_wait")
+        assert calls.len() == 2 && calls[1].contains("\"timeoutMs\":1.0}")
+    }
+}
+
+test "waiting stays with the run of the caller" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer_once("t3_thread_wait", waited("\"runId\":\"r-earlier\",\"status\":\"running\",\"timedOut\":true"))
+        answer("t3_thread_wait", waited("\"runId\":\"r-mine\",\"status\":\"completed\",\"timedOut\":false"))
+        answer("t3_thread_read", thread_read(0))
+        let c = client()
+        assert c.wait_for_thread("t1", run_id: .Some("r-mine"))?.result.run_id == .Some("r-mine")
+        for c in calls_of("t3_thread_wait") { assert c.contains("\"runId\":\"r-mine\"") }
+    }
+}
+
+test "a first wait that got lost is repeated within the time" {
+    provide { std.sys.Clock.Test, Fake } {
+        fault(Fault { when: "tools/call", how: .Refuse })
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false"))
+        let c = t3.Client.new(URL, TOKEN, retry_delay_ms: 300)
+        assert c.wait_for_thread("t1", timeout_ms: .Some(1000))?.result.status is .Completed
+        // 300 ms of the second are gone.
+        assert calls_of("t3_thread_wait") == ["{\"threadId\":\"t1\",\"timeoutMs\":700.0}"]
+    }
+}
+
+test "waiting outlasts a restart of the server" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer_once("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"running\",\"timedOut\":true"))
+        answer("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false"))
+        answer("t3_thread_read", thread_read(0))
+        fault(Fault { when: "t3_thread_wait", skip: 1, how: .Refuse })
+        fault(Fault { when: "t3_thread_wait", skip: 1, how: .Status { code: 503, body: "restarting" } })
+        let c = client()
+        assert c.wait_for_thread("t1", run_id: .Some("r1"))?.result.status is .Completed
+        assert calls_of("t3_thread_wait").len() == 2
+    }
+}
+
+test "waiting gives up on a server that stays away" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer_once("t3_thread_wait", waited("\"runId\":\"r1\",\"status\":\"running\",\"timedOut\":true"))
+        answer("t3_thread_read", thread_read(0))
+        fault(Fault { when: "t3_thread_wait", skip: 1, times: 1000, how: .Refuse })
+        let c = client()
+        assert (try c.wait_for_thread("t1")) is .Err(.Connection(_))
+        assert std.sys.Clock.now() == 120_000_000_000
+    }
+}
+
+test "waiting at a wrong address fails at once" {
+    provide { std.sys.Clock.Test, Fake } {
+        fault(Fault { when: "/mcp", times: 1000, how: .Refuse })
+        let c = client()
+        assert (try c.wait_for_thread("t1", run_id: .Some("r1"))) is .Err(.Connection(_))
+        assert Control.world().seen.len() == 1
+    }
+}

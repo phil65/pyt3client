@@ -1,0 +1,2 @@
+namespace t3.cli
+pub fn main() needs { std.sys.Stdio } { std.sys.Stdio.eprintln("t3b") }

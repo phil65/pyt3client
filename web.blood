@@ -1,0 +1,70 @@
+/// Requests over `http.Client`, which a program provides; see [[http_config]].
+namespace t3
+
+/// For `provide { http.Client.Reactor(t3.http_config()) }`: T3 Code usually runs on this machine or in a private network,
+/// often without TLS, and the layer's own defaults refuse both.
+pub fn http_config() -> http.ClientReactorConfig { http.ClientReactorConfig { allow_http: true, allow_private_ips: true } }
+
+/// Thread histories and diffs can be long.
+const MAX_BODY: u64 = 268_435_456
+const AUTH_TIMEOUT_MS: u64 = 30_000
+
+/// How long a server may stay silent.
+priv fn patience(ms: u64) -> http.ClientTimeout { http.ClientTimeout { connect_ms: std.num.min(ms, 30_000), headers_ms: ms, total_ms: 0, idle_ms: ms } }
+
+/// Sends a request; `what` says in an error what it was for.
+priv fn send(what: str, move request: http.ClientRequest, timeout_ms: u64) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let ready = request.with_timeout(patience(timeout_ms)).with_max_response_bytes(MAX_BODY)
+    try { http.Client.execute(ready)? } catch { e => fail unreachable(what, e) }
+}
+
+priv fn unreachable(what: str, e: http.ClientError) -> Error {
+    match e {
+        .Request { url, kind, .. } => .Connection("$what: ${bare_url(url)}: ${reason(kind)}")
+        .Response { url, kind, .. } => .Connection("$what: ${bare_url(url)}: $kind")
+    }
+}
+
+priv fn reason(kind: http.RequestError) -> str {
+    match kind {
+        .Connect { detail } => "cannot connect: $detail"
+        .Dns { host, detail } => "cannot find $host: $detail"
+        .Tls { detail, .. } => "TLS: $detail"
+        .Timeout { phase } => if phase is .Connect { "connecting timed out" } else { "timed out" }
+        .Transport { detail } | .BodyRead { detail } => "the connection broke: $detail"
+        .Cancelled => "cancelled"
+        .InvalidUrl { detail } => "not a usable address: $detail"
+        _ => "$kind"
+    }
+}
+
+/// Without the query, which can hold a ticket.
+priv fn bare_url(url: str) -> str { url[0..url.find("?") ?? url.len()].clone() }
+
+priv fn get(what: str, url: str) -> http.ClientResponse needs { http.Client } fails { Error } { send(what, http.ClientRequest.get(url), AUTH_TIMEOUT_MS)? }
+
+priv fn post_json(what: str, url: str, body: str) -> http.ClientResponse needs { http.Client } fails { Error } {
+    send(what, http.ClientRequest.post(url).with_json_body(body), AUTH_TIMEOUT_MS)?
+}
+
+priv fn post_form(what: str, url: str, form: [(str, str)]) -> http.ClientResponse needs { http.Client } fails { Error } {
+    let body = ""
+    for (name, value) in form { std.url.push_query(mut body, name, value) }
+    // `push_query` starts with a question mark, as in a URL.
+    if body.starts_with("?") { body = body[1..body.len()].clone() }
+    let request = http.ClientRequest.post(url).with_text_body(body)
+    request = with_header(move request, "content-type", "application/x-www-form-urlencoded")?
+    send(what, move request, AUTH_TIMEOUT_MS)?
+}
+
+priv fn with_header(move request: http.ClientRequest, name: str, value: str) -> http.ClientRequest fails { Error } {
+    // Its value may be a token.
+    try { request.with_header(name, value)? } catch { _ => fail .Connection("the header $name cannot hold its value") }
+}
+
+/// The text of a response, whatever its bytes are.
+priv fn text_of(r: http.ClientResponse) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
+
+priv fn read<T: std.Json>(what: str, r: http.ClientResponse) -> T fails { Error } {
+    try { t3.wire.decode<T>(t3.wire.scrub(r.body.view_of()))? } catch { bad => fail misshapen("unexpected $what", bad) }
+}

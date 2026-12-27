@@ -1,0 +1,304 @@
+/// Signs in to a T3 Code environment without a browser.
+///
+/// T3 Code lets outside agents use its `/mcp` with OAuth 2.1. Usually someone approves them on a page; [[pair]] does
+/// what that page does, with a pairing code instead of a click. It is how T3 Code links one environment to another
+/// (`PeerLinks.signIn` in upstream's apps/server/src/peer/PeerLinks.ts):
+///
+/// 1. `GET /.well-known/t3/environment`: which environment it is.
+/// 2. `POST /oauth/mcp/register`: a public client. The server keeps nothing for that.
+/// 3. `POST /oauth/mcp/decision`: approves with the code, and gives the redirect URL with `code` in the response.
+/// 4. `POST /oauth/mcp/token`: trades that and the PKCE verifier for a token.
+///
+/// Its server side is apps/server/src/auth/mcpOAuthHttp.ts and McpOAuth.ts, its types packages/contracts/src/auth.ts.
+/// Codes come from `t3 auth pairing create`, or in the app from Settings -> Sharing & access.
+namespace t3
+
+/// The name under which a sign-in appears there.
+pub const CLIENT_NAME: str = "t3client-blood"
+
+/// Nothing listens here, since the redirect comes in a response. Any port of the loopback address is accepted (RFC 8252).
+const REDIRECT_URI: str = "http://127.0.0.1/t3client-blood"
+const CODE_LETTERS: str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+/// What a sign-in to `/mcp` gives; keep it to connect again without a new code. Only `/mcp` accepts its token.
+@derive(std.Eq)
+pub struct Credentials {
+    /// The environment's address, without a slash at the end, such as `http://127.0.0.1:3773`.
+    pub base_url: str
+    /// The environment the token belongs to. [[Client]] checks that it is the one that answers.
+    pub environment_id: str
+    pub access_token: str
+    pub expires_at: std.time.Timestamp
+    pub scopes: Vec<str>
+    pub access: Access
+    pub client_id: str
+}
+
+/// A sign-in for the native surface, which the web, desktop and mobile apps use: it streams what happens in a thread and
+/// can answer approvals. It refuses the tokens of `/mcp`, and `/mcp` refuses this one.
+@derive(std.Eq)
+pub struct NativeCredentials {
+    pub base_url: str
+    pub access_token: str
+    pub expires_at: std.time.Timestamp
+    pub scopes: Vec<str>
+    /// The environment the token belongs to; `.None` in sign-ins that older versions saved.
+    pub environment_id: Option<str> = .None
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Platform {
+    pub os: str
+    pub arch: str
+    /// Such as `laptop` (upstream `EnvironmentMachineKind`).
+    pub machine: Option<str> = .None
+}
+
+/// What an environment tells everyone about itself (upstream `ExecutionEnvironmentDescriptor`).
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Descriptor {
+    /// Stays the same after restarts and at other addresses.
+    pub environment_id: str
+    pub label: str
+    pub platform: Platform
+    pub server_version: str
+    /// The version of the native RPC.
+    pub orchestration_protocol_version: Option<i64> = .None
+    pub database_migration: Option<i64> = .None
+    /// Dozens of flags; [[Descriptor.supports]] looks at one.
+    pub capabilities: std.Map<str, std.json.Value>
+}
+
+/// Whether the environment says that it has `capability`, such as `mcpApprovalCodes`.
+pub fn Descriptor.supports(d: Descriptor, capability: str) -> bool { d.capabilities.get_view(capability) is .Some(v) && v.as_bool() == .Some(true) }
+
+@derive(std.Json)
+struct Metadata { token_endpoint: str, registration_endpoint: str, revocation_endpoint: Option<str> = .None }
+
+@derive(std.Json)
+struct Registered { client_id: str }
+
+@derive(std.Json)
+struct Redirect { @std.Json(rename: "redirectTo") redirect_to: str }
+
+@derive(std.Json)
+struct Token { access_token: str, expires_in: f64, scope: str = "" }
+
+/// The level and the canonical form of an approval code from the app, such as `AUTO-Q8RZ3NWD5KTC`. The server applies that
+/// level, whatever is asked for. `.None` for a plain pairing code. As upstream's `parseMcpApprovalCode`.
+pub fn parse_approval_code(code: str) -> Option<(Access, str)> {
+    let whole = std.text.upper(code.trim())
+    let dash = whole.find("-") ?? return .None
+    let level: Access = match whole[0..dash].clone() {
+        "READ" => .ReadOnly,
+        "SUPERVISED" => .ApprovalRequired,
+        "EDITS" => .AutoAcceptEdits,
+        "AUTO" => .Auto,
+        "FULL" => .FullAccess,
+        _ => return .None,
+    }
+    let letters: [u8] = CODE_LETTERS
+    let rest: [u8] = whole[dash + 1..whole.len()]
+    if rest.len() != 12 { return .None }
+    for c in rest { if std.bytes.find_byte(letters, 0, letters.len(), c) == letters.len() { return .None } }
+    .Some((level, whole))
+}
+
+/// The origin of an address, also if it is that of `/mcp`, as "Copy MCP URL" gives it.
+pub fn origin(address: str) -> str {
+    let end = address.len()
+    while end > 0 && address.byte(end - 1) == '/' { end -= 1 }
+    let url = address[0..end]
+    if url.ends_with("/mcp") { url = url[0..url.len() - 4] }
+    let at = url.find("://") ?? return url.clone()
+    "${std.text.lower(url[0..at].clone())}${url[at..url.len()]}"
+}
+
+/// Reads who an environment is. Needs no credential.
+pub fn fetch_descriptor(address: str) -> Descriptor needs { http.Client } fails { Error } {
+    let url = "${origin(address)}/.well-known/t3/environment"
+    let r = get("T3 Code request", url)?
+    if r.status != 200 { fail .Http { what: "$url is not a T3 Code environment", status: r.status, body: text_of(r) } }
+    read<Descriptor>("environment descriptor from $url", r)?
+}
+
+/// Fails unless the environment `id` answers at `address`: a token must not go to another one.
+pub fn check_environment(address: str, id: str) needs { http.Client } fails { Error } {
+    let found = fetch_descriptor(address)?
+    if found.environment_id != id { fail .Auth("$address answered as environment '${found.environment_id}', expected '$id'") }
+}
+
+priv fn metadata(base: str) -> Metadata needs { http.Client } fails { Error } {
+    let r = get("T3 Code request", "$base/.well-known/oauth-authorization-server")?
+    if r.status != 200 { fail .Http { what: "the environment does not offer MCP sign-in", status: r.status, body: text_of(r) } }
+    read<Metadata>("authorization server metadata", r)?
+}
+
+/// Why the server refused: `/oauth/mcp/register` and `/token` answer `{"error", "error_description"}`, `/decision`
+/// answers `{"_tag": "AuthMcpApprovalError", "message"}`.
+priv fn refusal(what: str, r: http.ClientResponse) -> Error {
+    let detail = text_of(r)
+    let body: Option<std.json.Value> = (try std.json.Value.parse(detail)).ok()
+    if body is .Some(b) {
+        for name in ["error_description", "message", "error"] {
+            if b.get_view(name) is .Some(v) && v.as_str() is .Some(s) && s != "" { detail = s; break }
+        }
+    }
+    .Auth("$what failed (HTTP ${r.status}): ${cut(detail, 500)}")
+}
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Error } {
+    try { std.sys.Random.bytes(n)? } catch { _ => fail Error.Connection("this machine gives no random bytes") }
+}
+
+priv fn base64url(bytes: [u8]) -> str {
+    let out = ""
+    std.enc.push_base64(mut out, bytes, bytes.len(), .Url)
+    while out.ends_with("=") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// A random UUID (version 4).
+pub fn uuid() -> str needs { std.sys.Random } fails { Error } {
+    let b = random(16)?
+    b[6] = (b[6] & 0x0f) | 0x40
+    b[8] = (b[8] & 0x3f) | 0x80
+    let out = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        out.push(std.enc.hex_str(b[i..i + 1]))
+    }
+    out
+}
+
+/// The time in `seconds`, to whole microseconds, as Python has them.
+priv fn after(seconds: f64) -> std.time.Timestamp needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000 * 1_000
+    std.time.Timestamp { ns: now + std.num.clamp(seconds, 0.0, 3_000_000_000.0).to_i64() * 1_000_000_000 }
+}
+
+priv fn words(text: str) -> Vec<str> { [w.clone() for w in text.split(" ") if w != ""] }
+
+pub struct PairOptions {
+    /// Must not go beyond what the code grants. An approval code from the app (`AUTO-…`) decides this itself.
+    pub access: Access = .Auto
+    /// How the sign-in appears in T3 Code under Settings -> Sharing & access.
+    pub client_name: str = CLIENT_NAME
+}
+
+/// Signs in to an environment's `/mcp` with a pairing code, which is used up by that. The sign-in lasts 30 days and does
+/// not renew.
+///
+/// Use https, or an address on this machine or in a VPN: over plain http anyone on the way can read the code.
+pub fn pair(address: str, code: str, options: PairOptions = PairOptions {}) -> Credentials
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let base = origin(address)
+    let level = options.access.clone()
+    let code: str = code.trim().clone()
+    if parse_approval_code(code) is .Some(own) {
+        level = own.0.clone()
+        code = own.1.clone()
+    }
+    let who = fetch_descriptor(base)?
+    let server = metadata(base)?
+
+    let name = std.json.encode(options.client_name)
+    let r = post_json("T3 Code request", server.registration_endpoint, "{\"client_name\":$name,\"redirect_uris\":[\"$REDIRECT_URI\"]}")?
+    if r.status != 200 && r.status != 201 { fail refusal("client registration", r) }
+    let me = read<Registered>("client registration", r)?
+
+    let verifier = base64url(random(32)?)
+    let state = base64url(random(16)?)
+    // The server derives its own from Host and X-Forwarded-Proto, so a proxy that rewrites those breaks this.
+    let resource = "$base/mcp"
+    let authorization = std.json.object()
+    for (key, value) in [
+        ("response_type", "code"), ("client_id", me.client_id.clone()), ("redirect_uri", REDIRECT_URI.clone()), ("code_challenge", base64url(std.crypto.sha256(verifier))),
+        ("code_challenge_method", "S256"), ("state", state.clone()), ("resource", resource.clone()),
+    ] { authorization.push(key, .Str(value.clone())) }
+    let decision = std.json.object()
+    for (key, value) in [("_tag", "pairing-code"), ("access", level.as_str()), ("code", code.clone())] { decision.push(key, .Str(value.clone())) }
+    let asked = std.json.object()
+    asked.push("authorization", authorization.finish())
+    asked.push("decision", decision.finish())
+    r = post_json("T3 Code request", "$base/oauth/mcp/decision", asked.finish().encode())?
+    if r.status != 200 { fail refusal("approval", r) }
+    let to = read<Redirect>("approval", r)?.redirect_to
+    let query: str = to[std.num.min((to.find("?") ?? to.len()) + 1, to.len())..to.find("#") ?? to.len()].clone()
+    let granted: Option<str> = (try std.url.query_param(query, "code")).ok()
+    if granted.is_none() || (try std.url.query_param(query, "state")).ok() != .Some(state) {
+        let why: str = std.url.query_param(query, "error_description") ?? std.url.query_param(query, "error") ?? "no code"
+        fail .Auth("approval was refused: $why")
+    }
+
+    r = post_form("T3 Code request", server.token_endpoint, [
+        ("grant_type", "authorization_code"), ("code", granted ?? ""), ("redirect_uri", REDIRECT_URI.clone()), ("client_id", me.client_id.clone()),
+        ("code_verifier", verifier), ("resource", resource),
+    ])?
+    if r.status != 200 { fail refusal("token exchange", r) }
+    let token = read<Token>("token response", r)?
+    Credentials { base_url: base, environment_id: who.environment_id, access_token: token.access_token, expires_at: after(token.expires_in), scopes: words(token.scope), access: level, client_id: me.client_id }
+}
+
+/// Ends a token of `/mcp` on the server (RFC 7009). Gives `false` if the environment has no way to do that, as older ones.
+/// With `environment_id`, checks first that this environment answers.
+pub fn revoke(address: str, token: str, environment_id: Option<str> = .None) -> bool needs { http.Client } fails { Error } {
+    let base = origin(address)
+    if environment_id is .Some(id) { check_environment(base, id)? }
+    let .Some(to) = metadata(base)?.revocation_endpoint else { return false }
+    if to == "" { return false }
+    let r = post_form("T3 Code request", to, [("token", token.clone()), ("token_type_hint", "access_token")])?
+    if r.status != 200 && r.status != 204 { fail refusal("token revocation", r) }
+    true
+}
+
+pub struct NativeOptions {
+    /// How the sign-in appears in T3 Code.
+    pub label: str = CLIENT_NAME
+    /// At most those of the pairing token; all of them if this is empty.
+    pub scopes: Vec<str> = []
+}
+
+/// Trades a pairing token (`t3 auth pairing create`; it works once) for a [[NativeCredentials]], as
+/// `bootstrapRemoteBearerSession` in upstream's packages/client-runtime/src/authorization/remote.ts.
+pub fn sign_in_native(address: str, pairing_token: str, options: NativeOptions = NativeOptions {}) -> NativeCredentials
+    needs { http.Client, std.sys.Clock } fails { Error } {
+    let base = origin(address)
+    let who = fetch_descriptor(base)?
+    let form: Vec<(str, str)> = [
+        ("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"), ("subject_token", pairing_token.trim().clone()),
+        ("subject_token_type", "urn:t3:params:oauth:token-type:environment-bootstrap"), ("requested_token_type", "urn:ietf:params:oauth:token-type:access_token"),
+        ("client_label", options.label.clone()), ("client_device_type", "bot"),
+    ]
+    if options.scopes.len() > 0 { form.push(("scope", std.text.join(options.scopes, " "))) }
+    let r = post_form("native sign-in", "$base/oauth/token", form)?
+    if r.status == 400 || r.status == 401 { fail .Auth("the pairing token was refused: ${cut(text_of(r), 300)}") }
+    if r.status != 200 { fail .Http { what: "native sign-in failed", status: r.status, body: text_of(r) } }
+    let token = read<Token>("native sign-in response", r)?
+    NativeCredentials { base_url: base, access_token: token.access_token, expires_at: after(token.expires_in), scopes: words(token.scope), environment_id: .Some(who.environment_id) }
+}
+
+@derive(std.Json)
+struct Ticket { ticket: str }
+
+/// `ORCHESTRATION_PROTOCOL_VERSION` in upstream's packages/contracts/src/environment.ts.
+pub const NATIVE_PROTOCOL: u64 = 2
+
+/// The URL for a new native socket, with a ticket in it that works once.
+pub fn websocket_url(address: str, token: str) -> str needs { http.Client } fails { Error } {
+    let base = origin(address)
+    let request = with_header(http.ClientRequest.post("$base/api/auth/websocket-ticket"), "authorization", "Bearer $token")?
+    request = with_header(move request, "x-t3-orchestration-protocol", "$NATIVE_PROTOCOL")?
+    let r = send("websocket ticket", move request, AUTH_TIMEOUT_MS)?
+    if r.status == 401 {
+        fail .Auth("the environment refused the native credential: it may be revoked or expired, or be an MCP token (the native surface needs its own sign-in)")
+    }
+    if r.status != 200 { fail .Http { what: "websocket ticket", status: r.status, body: text_of(r) } }
+    let ticket = read<Ticket>("websocket ticket", r)?.ticket
+    let host = base[std.num.min((base.find("://") ?? 0) + 3, base.len())..base.len()]
+    let out = "${if base.starts_with("https:") { "wss" } else { "ws" }}://$host/ws?orchestrationProtocol=$NATIVE_PROTOCOL&wsTicket="
+    std.url.encode_component(mut out, ticket)
+    out
+}

@@ -1,0 +1,435 @@
+/// The client of an environment's `/mcp`: MCP over Streamable HTTP, as far as T3 Code needs it. That is `initialize`,
+/// `tools/list` and `tools/call`, as in upstream's own client for linked environments
+/// (apps/server/src/peer/PeerMcpClient.ts).
+///
+/// ```
+/// let me = t3.pair("http://127.0.0.1:3773", "PAIRING-CODE")?
+/// let client = t3.Client.of(me)
+/// let started = client.call(t3.thread_launch(t3.ThreadLaunchInput { project_id: .Some(id), title: "Fix tests", message: "Fix the tests" }))?
+/// let done = client.wait_for_thread(started.thread_id, run_id: started.run_id)?
+/// client.close()
+/// ```
+namespace t3
+
+/// The MCP revision that T3 Code speaks (`PROTOCOL_VERSION` in upstream's PeerMcpClient.ts).
+pub const PROTOCOL_VERSION: str = "2025-06-18"
+
+/// How long the farewell of [[Client.close]] may take.
+const CLOSE_TIMEOUT_MS: u64 = 2_000
+
+/// The longest single `t3_thread_wait`, as in upstream's own CLI (`WAIT_SLICE_MS` in apps/server/src/cli/thread.ts): short
+/// enough to notice soon that the agent asks something. The server takes at most 45 s.
+const WAIT_CHUNK_MS: u64 = 15_000
+/// How much longer than a wait its answer may take.
+const WAIT_SLACK_MS: u64 = 30_000
+
+pub struct ClientOptions {
+    /// Narrows every call: threads that this client starts or steers run with at most this runtime and interaction mode,
+    /// however much the sign-in allows. The server never takes it as more (`MODE_LIMIT_HEADER` in upstream's
+    /// apps/server/src/mcp/McpInvocationContext.ts).
+    pub mode_limit: Option<(RuntimeMode, InteractionMode)> = .None
+    /// The name in the MCP handshake.
+    pub client_name: str = CLIENT_NAME
+    /// How long the server may stay silent during a call.
+    pub timeout_ms: u64 = 60_000
+    /// The environment the token belongs to. Each session starts with a look whether it is the one that answers.
+    pub environment_id: Option<str> = .None
+    /// While [[Client.wait_for_thread]] waits, a server that restarts may be away for this long.
+    pub retry_window_ms: u64 = 120_000
+    /// How long it pauses then before it asks again.
+    pub retry_delay_ms: u64 = 2_000
+}
+
+/// Opens its session with the first call, and again when the server has restarted.
+///
+/// A copy (`.clone()`) goes on in the same session, in another task for example.
+pub struct Client {
+    pub base_url: str
+    pub options: ClientOptions
+    /// `serverInfo` of the handshake, such as `{"name": "T3 Code", "version": …}`, once there was one.
+    pub server_info: Option<std.json.Value>
+    priv token: str
+    priv session: Option<str>
+    priv next: u64
+}
+
+/// A tool as the server lists it.
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ToolInfo {
+    pub name: str
+    pub title: Option<str> = .None
+    pub description: Option<str> = .None
+    pub input_schema: std.json.Value
+    pub output_schema: Option<std.json.Value> = .None
+    pub annotations: Option<ToolAnnotations> = .None
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ToolAnnotations {
+    pub read_only_hint: Option<bool> = .None
+    pub destructive_hint: Option<bool> = .None
+    pub idempotent_hint: Option<bool> = .None
+    pub open_world_hint: Option<bool> = .None
+}
+
+/// Whether a read-only sign-in may call it.
+pub fn ToolInfo.is_read_only(t: ToolInfo) -> bool { t.annotations is .Some(a) && a.read_only_hint == .Some(true) }
+
+/// A part of what `tools/call` gives.
+@derive(std.Json)
+struct Content { text: Option<str> = .None }
+
+pub fn Client.new(address: str, token: str, options: ClientOptions = ClientOptions {}) -> Client {
+    Client { base_url: origin(address), options: options.clone(), server_info: .None, token: token.clone(), session: .None, next: 1 }
+}
+
+/// A client for what [[pair]] gave.
+pub fn Client.of(c: Credentials, options: ClientOptions = ClientOptions {}) -> Client {
+    let all = options.clone()
+    all.environment_id = .Some(c.environment_id.clone())
+    Client.new(c.base_url, c.access_token, all)
+}
+
+/// Calls a tool: `client.call(t3.thread_list(t3.ThreadListInput {}))?`.
+///
+/// Fails with [[Error.Tool]] when the tool refuses, with [[Error.Mcp]] when the server does not take the arguments, and
+/// with [[Error.Protocol]] when the result is not what this version knows.
+pub fn Client.call<R: std.Json>(mut c: Client, call: Call<R>) -> R needs { http.Client } fails { Error } {
+    let limit = c.options.timeout_ms
+    c.call_within(call, limit)?
+}
+
+/// [[Client.call]] with its own limit for how long the server may stay silent.
+pub fn Client.call_within<R: std.Json>(mut c: Client, call: Call<R>, timeout_ms: u64) -> R needs { http.Client } fails { Error } {
+    let raw = c.call_tool(call.tool, call.arguments, timeout_ms)?
+    try { std.json.decode<R>(raw)? } catch {
+        bad => fail misshapen("${call.tool}: the result does not match its type; the server may be newer than $TOOLS_VERSION", bad)
+    }
+}
+
+/// Calls any tool by its name, for those that are newer than this version. `arguments` is an object. A tool that answers
+/// in prose gives a text.
+pub fn Client.call_raw(mut c: Client, tool: str, arguments: std.json.Value, timeout_ms: Option<u64> = .None) -> std.json.Value needs { http.Client } fails { Error } {
+    let limit = timeout_ms ?? c.options.timeout_ms
+    let raw = c.call_tool(tool, arguments.encode(), limit)?
+    try { std.json.Value.parse(raw)? } catch { bad => fail misshapen("$tool: unreadable result", bad) }
+}
+
+/// All tools that the server offers this sign-in, with their schemas.
+pub fn Client.list_tools(mut c: Client) -> Vec<ToolInfo> needs { http.Client } fails { Error } {
+    let out: Vec<ToolInfo> = []
+    for t in c.list_tools_raw()? {
+        out.push(try { std.json.decode<ToolInfo>(t.encode())? } catch { bad => fail misshapen("tools/list: a tool", bad) })
+    }
+    out
+}
+
+/// The same with everything the server says about them.
+pub fn Client.list_tools_raw(mut c: Client) -> Vec<std.json.Value> needs { http.Client } fails { Error } {
+    let out: Vec<std.json.Value> = []
+    let params = "{}"
+    let limit = c.options.timeout_ms
+    loop {
+        let raw = c.request("tools/list", params, limit)?
+        let page = try { std.json.Value.parse(raw)? } catch { bad => fail misshapen("tools/list", bad) }
+        let .Some(.List { items }) = page.get_view("tools") else { fail .Protocol("tools/list: there is no list of tools") }
+        for t in items.view_of() { out.push(t.clone()) }
+        let next = if page.get_view("nextCursor") is .Some(n) { n.as_str() ?? "" } else { "" }
+        if next == "" { return out }
+        params = "{\"cursor\":${std.json.encode(next)}}"
+        continue
+    }
+}
+
+/// Who the environment is; see [[fetch_descriptor]].
+pub fn Client.descriptor(c: Client) -> Descriptor needs { http.Client } fails { Error } { fetch_descriptor(c.base_url)? }
+
+/// Ends the session on the server, if it answers soon.
+pub fn Client.close(mut c: Client) needs { http.Client } {
+    if c.session.is_none() { return }
+    let gone = try {
+        let r = c.prepare(http.ClientRequest.delete("${c.base_url}/mcp"), true)?
+        let _ = send("closing the session", move r, CLOSE_TIMEOUT_MS)?
+        true
+    }
+    // The server forgets it at some time anyway.
+    let _ = gone.is_ok()
+    c.session = .None
+}
+
+/// What a tool returned, as JSON.
+priv fn Client.call_tool(mut c: Client, tool: str, arguments: str, timeout_ms: u64) -> str needs { http.Client } fails { Error } {
+    let raw = c.request("tools/call", "{\"name\":${std.json.encode(tool)},\"arguments\":$arguments}", timeout_ms)?
+    let whole = std.json.Cursor.new(raw)
+    let r = try {
+        let content: Vec<Content> = if whole.get_field("content")? is .Some(v) { v.decode<Vec<Content>>()? } else { [] }
+        let error: Option<bool> = if whole.get_field("isError")? is .Some(v) { v.decode<Option<bool>>()? } else { .None }
+        let structured: Option<str> = if whole.get_field("structuredContent")? is .Some(v) && !(v.kind()? is .Null) { .Some(std.text.from_utf8_lossy(v.raw()?)) } else { .None }
+        (content, error, structured)
+    } catch { bad => fail misshapen("$tool: unexpected result", bad) }
+    let text = ""
+    for part in r.0 { if part.text is .Some(t) { text.push(t) } }
+    if r.1 == .Some(true) { fail refused(tool, text) }
+    if r.2 is .Some(s) { return s.clone() }
+    if text == "" { return "null" }
+    // Some tools answer in prose.
+    let inner = std.text.from_utf8_lossy(t3.wire.scrub(text))
+    if (try std.json.Value.parse(inner)).is_ok() { inner } else { std.json.encode(text) }
+}
+
+/// A refusal is `{"_tag": "OrchestratorMcpFailure", "code", "message"}`, or whatever else the tool said.
+priv fn refused(tool: str, text: str) -> Error {
+    if (try std.json.Value.parse(text)).ok() is .Some(v) {
+        if v.get_view("code") is .Some(c) && c.as_str() is .Some(code) && v.get_view("message") is .Some(m) && m.as_str() is .Some(message) {
+            return .Tool { tool: tool.clone(), code, message }
+        }
+    }
+    .Tool { tool: tool.clone(), code: "orchestration_error", message: if text == "" { "the tool refused the call" } else { text.clone() } }
+}
+
+/// Sends a JSON-RPC request and gives its `result`, as JSON.
+priv fn Client.request(mut c: Client, method: str, params: str, timeout_ms: u64) -> str needs { http.Client } fails { Error } {
+    if c.session.is_none() { c.open()? }
+    for attempt in 0..2u64 {
+        let id = c.next
+        c.next += 1
+        let r = c.post(method, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${std.json.encode(method)},\"params\":$params}", true, timeout_ms)?
+        // Sessions live in the server's memory: it has restarted.
+        if r.status == 404 && attempt == 0 { c.open()?; continue }
+        accepted(method, r)?
+        return result_of(method, r, id)?
+    }
+    fail .Protocol("$method: the server dropped the MCP session twice")
+}
+
+priv fn Client.open(mut c: Client) needs { http.Client } fails { Error } {
+    c.session = .None
+    if c.options.environment_id is .Some(id) { check_environment(c.base_url, id)? }
+    let hello = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$PROTOCOL_VERSION\",\"capabilities\":{},\"clientInfo\":{\"name\":${std.json.encode(c.options.client_name)},\"version\":\"0\"}}}"
+    let limit = c.options.timeout_ms
+    let r = c.post("initialize", hello, false, limit)?
+    accepted("initialize", r)?
+    let session = r.header("mcp-session-id") ?? fail .Protocol("initialize: the server did not start an MCP session")
+    let result = result_of("initialize", r, 0)?
+    c.server_info = if (try std.json.Value.parse(result)).ok() is .Some(v) && v.get_view("serverInfo") is .Some(s) && s.is_object() { .Some(s.to_owned()) } else { .None }
+    c.session = .Some(session)
+    // The session counts only once the server has taken this; the next call opens another one otherwise.
+    let told: Result<(), Error> = try {
+        let r = c.post("notifications/initialized", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", true, limit)?
+        accepted("notifications/initialized", r)?
+    }
+    if move told is .Err(e) {
+        c.session = .None
+        fail e
+    }
+}
+
+priv fn Client.post(c: Client, what: str, body: str, in_session: bool, timeout_ms: u64) -> http.ClientResponse needs { http.Client } fails { Error } {
+    send(what, c.prepare(http.ClientRequest.post("${c.base_url}/mcp").with_json_body(body), in_session)?, timeout_ms)?
+}
+
+/// There must be no `Origin` header: `/mcp` refuses whatever looks like a browser.
+priv fn Client.prepare(c: Client, move request: http.ClientRequest, in_session: bool) -> http.ClientRequest fails { Error } {
+    let r = with_header(move request, "accept", "application/json, text/event-stream")?
+    r = with_header(move r, "authorization", "Bearer ${c.token}")?
+    if c.options.mode_limit is .Some(limit) { r = with_header(move r, "t3-mode-limit", "${limit.0.as_str()}/${limit.1.as_str()}")? }
+    if in_session && c.session is .Some(id) {
+        r = with_header(move r, "mcp-session-id", id)?
+        // Without it the server answers 400.
+        r = with_header(move r, "mcp-protocol-version", PROTOCOL_VERSION)?
+    }
+    r
+}
+
+priv fn accepted(method: str, r: http.ClientResponse) fails { Error } {
+    match r.status {
+        200 | 202 => {}
+        401 => fail .Auth("$method: the environment no longer accepts this credential. It may have been revoked under Settings -> Sharing & access or expired; pair again."),
+        _ => fail .Http { what: "$method was refused", status: r.status, body: text_of(r) },
+    }
+}
+
+/// The result with this ID in a body that is JSON or a stream of events.
+priv fn result_of(method: str, r: http.ClientResponse, id: u64) -> str fails { Error } {
+    let body = std.text.from_utf8_lossy(t3.wire.scrub(r.body.view_of()))
+    let messages: Vec<str> = if std.text.lower(r.header("content-type") ?? "").contains("text/event-stream") { events(body) } else { [body] }
+    for m in messages {
+        match (try { look(m, id)? } catch { bad => fail misshapen("$method: unreadable response", bad) }) {
+            .Result(json) => return json
+            .Fault { code, message } => fail .Mcp { method: method.clone(), code, message }
+            .Empty => fail .Protocol("$method: the server returned neither a result nor an error")
+            .Another => {}
+        }
+    }
+    fail .Protocol("$method: the server sent no response for request $id")
+}
+
+enum Answer {
+    Result(str)
+    Fault { code: i64, message: str }
+    Empty
+    /// Not the answer to this request, such as a notification about progress.
+    Another
+}
+
+priv fn look(message: str, id: u64) -> Answer fails { std.json.Bad } {
+    // Reads all of it, so that what is broken further on does not pass.
+    let _ = std.json.Value.parse(message)?
+    let whole = std.json.Cursor.new(message)
+    let .Some(i) = whole.get_field("id")? else { return .Another }
+    if std.text.from_utf8_lossy(i.raw()?) != "$id" { return .Another }
+    if whole.get_field("error")? is .Some(e) && !(e.kind()? is .Null) {
+        return .Fault { code: e.field("code")?.as_i64()?, message: e.field("message")?.decode<str>()? }
+    }
+    if whole.get_field("result")? is .Some(r) && r.kind()? is .Object { return .Result(std.text.from_utf8_lossy(r.raw()?)) }
+    .Empty
+}
+
+/// The data of each event.
+priv fn events(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let data: Vec<str> = []
+    for line in body.lines() {
+        if line == "" {
+            if data.len() > 0 { out.push(std.text.join(data, "\n")) }
+            data.clear()
+        } else if line.starts_with("data:") {
+            data.push(line[5..line.len()].trim().clone())
+        }
+    }
+    if data.len() > 0 { out.push(std.text.join(data, "\n")) }
+    out
+}
+
+pub struct WaitOptions {
+    /// The run to wait for. Without it the server takes the thread's latest one with the first question, and this stays
+    /// with that.
+    pub run_id: Option<str> = .None
+    /// Stops waiting after this long. The run goes on.
+    pub timeout_ms: Option<u64> = .None
+    /// Also waits for the run's subagents and background tasks; `result_run` then names the run with the answer.
+    pub until_delegated_work_settled: bool = false
+    /// Also waits for the typed `output` that `output_schema` asked for, which a later turn may give. Ends without one once
+    /// the run and all it delegated have settled.
+    pub until_output: bool = false
+    /// The linked environment where the thread lives, if it is not this one.
+    pub environment_id: Option<str> = .None
+}
+
+/// What came of waiting for a thread.
+@derive(std.Eq)
+pub struct Waited {
+    pub result: ThreadWaitOutput
+    /// The thread waits for a person: an approval or an answer.
+    pub needs_input: bool
+}
+
+/// One wait, or several with pauses, and until when.
+priv struct Waiting {
+    thread_id: str
+    run_id: Option<str>
+    environment_id: Option<str>
+    deadline: Option<u64>
+    /// Until when a server that is away gets another try, from the first miss on.
+    patience: Option<u64>
+}
+
+/// Waits until a thread's run has ended (`completed`, `failed`, `cancelled`, `interrupted` or `rolled_back`), however long
+/// that takes. The server says nothing during a wait, and what is between may drop a silent connection, so this asks
+/// again every 15 seconds. An idle thread returns at once. Ends early when the thread needs input.
+pub fn Client.wait_for_thread(mut c: Client, thread_id: str, options: WaitOptions = WaitOptions {}) -> Waited needs { http.Client, std.sys.Clock } fails { Error } {
+    let deadline: Option<u64> = if options.timeout_ms is .Some(ms) { .Some(later(ms)) } else { .None }
+    let w = Waiting { thread_id: thread_id.clone(), run_id: options.run_id.clone(), environment_id: options.environment_id.clone(), deadline, patience: .None }
+    let settled = options.until_delegated_work_settled
+    // Whether only the output is missing.
+    let for_output = false
+    loop {
+        let r = c.wait_once(mut w, left(w.deadline, WAIT_CHUNK_MS), for_output, settled)?
+        if w.run_id.is_none() { w.run_id = r.run_id.clone() }
+        if r.timed_out {
+            if c.is_asking(mut w)? {
+                // It may have ended just now.
+                let again = c.wait_once(mut w, 1, for_output, settled)?
+                if again.timed_out { return Waited { result: again, needs_input: true } }
+                r = move again
+            } else if for_output {
+                let done = c.wait_once(mut w, 1, false, true)?
+                if !done.timed_out { return Waited { result: done, needs_input: false } }
+                if is_over(w.deadline) { return Waited { result: r, needs_input: false } }
+                continue
+            } else if is_over(w.deadline) {
+                return Waited { result: r, needs_input: false }
+            } else {
+                continue
+            }
+        }
+        if options.until_output && r.status is .Completed && has_no_output(r) {
+            let done = c.wait_once(mut w, 1, false, true)?
+            if !done.timed_out {
+                if !has_no_output(done) { r = move done }
+            } else if is_over(w.deadline) {
+                r = move done
+            } else {
+                for_output = true
+                continue
+            }
+        }
+        return Waited { result: r, needs_input: false }
+    }
+}
+
+priv fn has_no_output(r: ThreadWaitOutput) -> bool { if r.output is .Some(v) { v.is_null() } else { true } }
+
+/// The time on the clock in `ms`.
+priv fn later(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + std.num.min(ms, 3_000_000_000_000) * 1_000_000 }
+
+priv fn is_over(deadline: Option<u64>) -> bool needs { std.sys.Clock } { deadline is .Some(d) && std.sys.Clock.now() >= d }
+
+/// The milliseconds until `deadline`, of which there are at least 1, which the server wants, and at most `most`.
+priv fn left(deadline: Option<u64>, most: u64) -> u64 needs { std.sys.Clock } {
+    let .Some(d) = deadline else { return most }
+    let now = std.sys.Clock.now()
+    std.num.clamp(if d > now { (d - now) / 1_000_000 } else { 0 }, 1, most)
+}
+
+priv fn Client.wait_once(mut c: Client, mut w: Waiting, ms: u64, until_output: bool, until_settled: bool) -> ThreadWaitOutput needs { http.Client, std.sys.Clock } fails { Error } {
+    let ask = ThreadWaitInput {
+        thread_id: w.thread_id.clone(), run_id: w.run_id.clone(), environment_id: w.environment_id.clone(),
+        until_output: if until_output { .Some(true) } else { .None }, until_delegated_work_settled: if until_settled { .Some(true) } else { .None },
+    }
+    loop {
+        // A repeated question must not wait beyond the deadline.
+        let now = left(w.deadline, ms)
+        ask.timeout_ms = .Some(now.to_f64())
+        let got: Result<ThreadWaitOutput, Error> = try c.call_within(thread_wait(ask), now + WAIT_SLACK_MS)
+        match move got {
+            .Ok(r) => { w.patience = .None; return r }
+            .Err(e) => c.hold_on(mut w, e)?
+        }
+    }
+}
+
+/// Whether the thread waits for a person.
+priv fn Client.is_asking(mut c: Client, mut w: Waiting) -> bool needs { http.Client, std.sys.Clock } fails { Error } {
+    let ask = ThreadReadInput { thread_id: w.thread_id.clone(), limit: .Some(1), run_limit: .Some(1), environment_id: w.environment_id.clone() }
+    loop {
+        let got: Result<ThreadReadOutput, Error> = try c.call(thread_read(ask))
+        match move got {
+            .Ok(r) => { w.patience = .None; return (r.thread.pending_request_count ?? 0) > 0 }
+            .Err(e) => c.hold_on(mut w, e)?
+        }
+    }
+}
+
+/// Pauses if `e` can pass, as when the server restarts, and fails with it otherwise.
+priv fn Client.hold_on(c: Client, mut w: Waiting, e: Error) needs { std.sys.Clock } fails { Error } {
+    let passing = e is .Connection(_) || (e is .Http { status, .. } && (status == 502 || status == 503))
+    // An address that has never answered is just wrong.
+    if !passing || c.server_info.is_none() || is_over(w.deadline) { fail e.clone() }
+    if w.patience.is_none() { w.patience = .Some(later(c.options.retry_window_ms)) }
+    if is_over(w.patience) { fail e.clone() }
+    let pause = std.num.min(left(w.deadline, c.options.retry_delay_ms), left(w.patience, c.options.retry_delay_ms))
+    std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+}

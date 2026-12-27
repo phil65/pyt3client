@@ -1,0 +1,9 @@
+/// A stand-in for a T3 Code server, and the tests that use it. It is a package of its own so that the library does not
+/// carry it, and `t3b`'s tests can use it too.
+Package {
+    name: "t3.testing"
+    deps: [
+        Dep { name: "t3", source: .Path { path: ".." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,9 @@
+/// `t3b`, the command-line program. It is a package of its own because a dependency may not contain a `main`: Blood
+/// refuses the whole library then.
+Package {
+    name: "t3.cli"
+    deps: [
+        Dep { name: "t3", source: .Path { path: ".." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
