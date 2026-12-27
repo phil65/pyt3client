@@ -162,7 +162,36 @@ async fn metadata(client: &Client, origin: &str) -> Result<AuthorizationServerMe
     if answer.status != StatusCode::OK {
         return Err(answer.unexpected("Environment does not offer MCP sign-in"));
     }
-    json::decode_auth(&answer.body, "authorization server metadata", &answer.url)
+    let server: AuthorizationServerMetadata =
+        json::decode_auth(&answer.body, "authorization server metadata", &answer.url)?;
+    refuse_downgrade(origin, &server)?;
+    Ok(server)
+}
+
+/// Refuse endpoints that would take an https sign-in to plain http.
+///
+/// The server derives its endpoints from Host and X-Forwarded-Proto, so behind a TLS proxy that does
+/// not send the latter they are `http://`, and codes and tokens would travel unencrypted.
+fn refuse_downgrade(origin: &str, server: &AuthorizationServerMetadata) -> Result<()> {
+    let is_https = |url: &str| {
+        url.get(..6)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https:"))
+    };
+    if !is_https(origin) {
+        return Ok(());
+    }
+    let endpoints = [
+        Some(&server.registration_endpoint),
+        Some(&server.token_endpoint),
+        server.revocation_endpoint.as_ref(),
+    ];
+    match endpoints.into_iter().flatten().find(|url| !is_https(url)) {
+        Some(url) => Err(Error::Auth(format!(
+            "{origin} names an unencrypted sign-in address ({url}); \
+             does its proxy send X-Forwarded-Proto?"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Sign in to an environment's `/mcp` with a one-time pairing code, at access level `auto`.
@@ -192,7 +221,8 @@ pub async fn pair(base_url: &str, pairing_code: &str) -> Result<T3Credentials> {
 ///
 /// # Errors
 ///
-/// - [`Error::Auth`]: the environment rejected the code or the sign-in.
+/// - [`Error::Auth`]: the environment rejected the code or the sign-in, or an https environment
+///   names plain http addresses for it.
 /// - [`Error::Http`], [`Error::Protocol`]: the address does not answer like a T3 Code environment.
 /// - [`Error::Connection`]: the address could not be reached.
 pub async fn pair_with(
@@ -309,7 +339,8 @@ async fn authorize(client: &Client, origin: &str, decision: &Value, state: &str)
 ///
 /// # Errors
 ///
-/// - [`Error::Auth`]: another environment answered, or the server refused the revocation.
+/// - [`Error::Auth`]: another environment answered, the server refused the revocation, or an https
+///   environment names plain http addresses for it.
 /// - [`Error::Http`]: the server returned an unexpected HTTP status.
 /// - [`Error::Connection`]: the address could not be reached.
 pub async fn revoke(
@@ -339,6 +370,34 @@ pub async fn revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_https_sign_in_never_goes_to_plain_http() {
+        let server = |registration: &str, token: &str, revocation: Option<&str>| {
+            serde_json::from_value::<AuthorizationServerMetadata>(json!({
+                "issuer": "https://box.example",
+                "authorization_endpoint": "https://box.example/authorize",
+                "registration_endpoint": registration,
+                "token_endpoint": token,
+                "revocation_endpoint": revocation,
+            }))
+            .unwrap()
+        };
+        let (safe, plain) = ("https://box.example/x", "http://box.example/x");
+        for bad in [
+            server(plain, safe, None),
+            server(safe, plain, None),
+            server(safe, safe, Some(plain)),
+        ] {
+            for origin in ["https://box.example", "HTTPS://box.example"] {
+                let error = refuse_downgrade(origin, &bad).unwrap_err();
+                assert!(matches!(&error, Error::Auth(text) if text.contains(plain)));
+            }
+            assert!(refuse_downgrade("http://box.example", &bad).is_ok());
+        }
+        assert!(refuse_downgrade("https://box.example", &server(safe, safe, Some(safe))).is_ok());
+        assert!(refuse_downgrade("https://box.example", &server(safe, safe, None)).is_ok());
+    }
 
     #[test]
     fn approval_codes() {
