@@ -260,7 +260,11 @@ def thread_queue(
     limit: Annotated[int | None, typer.Option(min=1, max=100)] = None,
     as_json: JsonFlag = False,
 ) -> None:
-    """Inspect or edit a thread's queued messages."""
+    """Inspect or edit a thread's queued messages.
+
+    `promote_to_steer` hands one to the running turn now (servers before T3 Code
+    0.1.19-nightly refuse it without a target run).
+    """
 
     async def go(t3: T3Client) -> int:
         params = QueueInput(thread_id=thread, action=action)
@@ -499,6 +503,11 @@ def register(app: typer.Typer) -> None:
                 f"{state.title}  [{state.status}]  {state.provider_instance_id}/{state.model}"
             )
             typer.echo(f"{state.thread_id}  {state.runtime_mode}/{state.interaction_mode}")
+            if state.last_error_class:
+                resets = state.usage_limit_reset_at
+                typer.echo(
+                    f"error: {state.last_error_class}" + (f", resets at {resets}" if resets else "")
+                )
             if state.link:
                 typer.echo(state.link)
             typer.echo("")
@@ -537,6 +546,13 @@ def register(app: typer.Typer) -> None:
         branch: Annotated[
             str | None, typer.Option(help="Branch name for the new worktree.")
         ] = None,
+        local: Annotated[
+            bool,
+            typer.Option(
+                "--local",
+                help="Run in the project folder, even when new threads default to a worktree.",
+            ),
+        ] = False,
         output_schema: Annotated[
             str | None,
             typer.Option(
@@ -550,6 +566,8 @@ def register(app: typer.Typer) -> None:
     ) -> None:
         """Start a thread and print its id (or, with --wait, the agent's reply)."""
         selection = build_model_selection(provider, model, option)
+        if local and (worktree is not None or branch is not None):
+            fail("--local can't be combined with --worktree or --branch")
         if branch is not None and worktree is None:
             fail("--branch needs --worktree")
         schema = (
@@ -578,6 +596,8 @@ def register(app: typer.Typer) -> None:
                 if branch is not None:
                     strategy.branch = branch
                 params.workspace_strategy = strategy
+            elif local:
+                params.workspace_strategy = ThreadLaunchInputWorkspaceStrategy(type="root")
             if schema is not None:
                 params.output_schema = schema
             launched = await t3.call(THREAD_LAUNCH, params)
@@ -914,7 +934,9 @@ def register(app: typer.Typer) -> None:
     @app.command(rich_help_panel="Machines (Native RPC)")
     def link(
         ctx: typer.Context,
-        url: Annotated[str, typer.Argument(help="The other machine's T3 URL (https, LAN, ...).")],
+        url: Annotated[
+            str, typer.Argument(help="The other machine's T3 URL (https, LAN IP, ...).")
+        ],
         pairing_code: Annotated[
             str, typer.Argument(help="A pairing code made there (`t3 auth pairing create`).")
         ],

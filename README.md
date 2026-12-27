@@ -141,6 +141,8 @@ pyt3 call <tool> '{"key": "value"}'            # invoke any MCP tool directly
 
 `start` takes a project id or any folder inside a project. Relative paths resolve
 against your shell, which only makes sense when the server runs on this machine.
+Without `--worktree <base>` the project's default for new threads decides where the
+agent works; `--local` always picks the project folder.
 Every command takes `--json`. With several saved environments, pick one with
 `--env <alias>` or `PYT3_ENV`.
 
@@ -173,6 +175,11 @@ async with T3NativeClient.from_credentials(credentials) as t3:
     # handoff.state: pending -> departing -> departed (handoff.thread_id is the
     # thread there) or failed; follow it in `subscribe_shell()` (ThreadShell.handoff).
 ```
+
+The address of the other machine has to be https, Tailscale or loopback, or plain
+`http` to a private IPv4 address (`10.x`, `172.16-31.x`, `192.168.x`; not a host
+name), which sends the code and the link's token unencrypted. If one of several
+addresses is encrypted, T3 Code never uses the plain ones.
 
 A move takes the conversation plus unpushed commits, uncommitted edits and new
 files (not ignored files such as `.env`; at most 50 MB). The thread continues there

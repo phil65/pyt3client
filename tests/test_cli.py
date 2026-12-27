@@ -307,6 +307,49 @@ def test_show_reads_newest_items(logged_in: Path, server: FakeMcpServer) -> None
     assert arguments["beforePosition"] > 0
 
 
+def test_show_names_the_last_error(logged_in: Path, server: FakeMcpServer) -> None:
+    read = json.loads(thread_read({})["content"][0]["text"])
+    server.tools["t3_thread_read"] = lambda _args: tool_result(
+        read
+        | {
+            "thread": thread_state("failed")
+            | {"lastErrorClass": "usage_limit", "usageLimitResetAt": NOW}
+        }
+    )
+    limited = invoke(server, "show", "t1")
+    assert limited.exit_code == 0, limited.output
+    assert f"error: usage_limit, resets at {NOW}\n" in limited.stdout
+
+
+@pytest.mark.parametrize(
+    ("flags", "strategy"),
+    [
+        ([], None),
+        (["--local"], {"type": "root"}),
+        (["--worktree", "main"], {"type": "worktree", "baseRef": "main"}),
+    ],
+)
+def test_start_workspace(
+    logged_in: Path, server: FakeMcpServer, flags: list[str], strategy: dict[str, str] | None
+) -> None:
+    """Without a flag the server applies the project's default for new threads."""
+    result = invoke(server, "start", "p1", "hi", *flags)
+    assert result.exit_code == 0, result.output
+    name, arguments = server.calls[-1]
+    assert name == "t3_thread_launch"
+    assert arguments.get("workspaceStrategy") == strategy
+
+
+@pytest.mark.parametrize("flags", [["--worktree", "main"], ["--branch", "x"]])
+def test_start_local_excludes_worktree(
+    logged_in: Path, server: FakeMcpServer, flags: list[str]
+) -> None:
+    result = invoke(server, "start", "p1", "hi", "--local", *flags)
+    assert result.exit_code == 1
+    assert "--local" in result.stderr
+    assert not server.calls
+
+
 def test_answer_collects_repeated_ids(logged_in: Path, server: FakeMcpServer) -> None:
     server.tools["t3_pending_request"] = lambda _args: tool_result(
         {"sequence": 7}, structured=False
@@ -624,6 +667,15 @@ def test_thread_group_force_stop_and_queue_reorder(logged_in: Path, server: Fake
     assert server.calls[-1] == (
         "t3_queue",
         {"threadId": "t1", "action": "reorder", "queuedRunId": "q1", "beforeRunId": None},
+    )
+
+    server.tools["t3_queue"] = lambda _args: tool_result({"delivery": "steered"}, structured=False)
+    promoted = invoke(server, "thread", "queue", "t1", "promote_to_steer", "--run", "q1")
+    assert promoted.exit_code == 0, promoted.output
+    assert json.loads(promoted.stdout) == {"delivery": "steered"}
+    assert server.calls[-1] == (
+        "t3_queue",
+        {"threadId": "t1", "action": "promote_to_steer", "queuedRunId": "q1"},
     )
 
 
