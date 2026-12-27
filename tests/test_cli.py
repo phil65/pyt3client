@@ -307,6 +307,16 @@ def test_show_reads_newest_items(logged_in: Path, server: FakeMcpServer) -> None
     assert arguments["beforePosition"] > 0
 
 
+def test_show_without_optional_fields(logged_in: Path, server: FakeMcpServer) -> None:
+    read = json.loads(thread_read({})["content"][0]["text"])
+    server.tools["t3_thread_read"] = lambda _args: tool_result(
+        read | {"thread": {"threadId": "t1", "title": "Fix bug"}}
+    )
+    shown = invoke(server, "show", "t1")
+    assert shown.exit_code == 0, shown.output
+    assert "Fix bug  [?]  ?/?\nt1  ?/?\n" in shown.stdout
+
+
 def test_show_names_the_last_error(logged_in: Path, server: FakeMcpServer) -> None:
     read = json.loads(thread_read({})["content"][0]["text"])
     server.tools["t3_thread_read"] = lambda _args: tool_result(

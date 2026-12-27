@@ -480,7 +480,8 @@ class T3NativeClient:
             pairing_code: The one-time pairing code from the peer.
             access: The most the link may do there.
             alternate_urls: More addresses of the same peer. If any address is encrypted,
-                plain http ones are left out, `url` included.
+                T3 Code leaves out the plain http ones, `url` included (0.1.19-nightly or
+                later: don't mix them for an older one).
             expected_environment_id: Skip addresses that answer as another environment.
             expected_label: What to call the peer while it cannot be reached.
 

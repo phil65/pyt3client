@@ -176,7 +176,9 @@ def _lift_description(node: dict[str, Any]) -> dict[str, Any]:
     orchestratorMcp.ts) is advertised as `anyOf: [{anyOf: [X, null], description}, null]`.
     """
     match node:
-        case {"anyOf": [{"anyOf": inner, "description": description}, {"type": "null"}]}:
+        case {
+            "anyOf": [{"anyOf": inner, "description": description}, {"type": "null"} as null]
+        } if null in inner:
             return {"description": description, **node, "anyOf": inner}
         case _:
             return node

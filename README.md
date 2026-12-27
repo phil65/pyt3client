@@ -179,7 +179,7 @@ async with T3NativeClient.from_credentials(credentials) as t3:
 The address of the other machine has to be https, Tailscale or loopback, or plain
 `http` to a private IPv4 address (`10.x`, `172.16-31.x`, `192.168.x`; not a host
 name), which sends the code and the link's token unencrypted. If one of several
-addresses is encrypted, T3 Code never uses the plain ones.
+addresses is encrypted, T3 Code (0.1.19-nightly or later) never uses the plain ones.
 
 A move takes the conversation plus unpushed commits, uncommitted edits and new
 files (not ignored files such as `.env`; at most 50 MB). The thread continues there

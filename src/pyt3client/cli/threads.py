@@ -500,9 +500,12 @@ def register(app: typer.Typer) -> None:
                 return EXIT_OK
             state = read.thread
             typer.echo(
-                f"{state.title}  [{state.status}]  {state.provider_instance_id}/{state.model}"
+                f"{state.title}  [{state.status or '?'}]"
+                f"  {state.provider_instance_id or '?'}/{state.model or '?'}"
             )
-            typer.echo(f"{state.thread_id}  {state.runtime_mode}/{state.interaction_mode}")
+            typer.echo(
+                f"{state.thread_id}  {state.runtime_mode or '?'}/{state.interaction_mode or '?'}"
+            )
             if state.last_error_class:
                 resets = state.usage_limit_reset_at
                 typer.echo(
