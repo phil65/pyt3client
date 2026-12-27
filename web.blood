@@ -49,9 +49,10 @@ priv fn post_json(what: str, url: str, body: str) -> http.ClientResponse needs {
 
 priv fn post_form(what: str, url: str, form: [(str, str)]) -> http.ClientResponse needs { http.Client } fails { Error } {
     let body = ""
-    for (name, value) in form { std.url.push_query(mut body, name, value) }
-    // `push_query` starts with a question mark, as in a URL.
-    if body.starts_with("?") { body = body[1..body.len()].clone() }
+    for (name, value) in form {
+        if body != "" { body.push("&") }
+        std.url.push_query(mut body, name, value)
+    }
     let request = http.ClientRequest.post(url).with_text_body(body)
     request = with_header(move request, "content-type", "application/x-www-form-urlencoded")?
     send(what, move request, AUTH_TIMEOUT_MS)?

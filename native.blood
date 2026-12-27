@@ -132,9 +132,11 @@ pub fn Client.begin<T: std.Json>(mut c: Client, method: str, payload: std.json.V
 /// The answer to a call, if it is there. Do not ask again after that.
 pub fn Client.look<T: std.Json>(mut c: Client, p: Pending<T>) -> Option<T> needs { t3.Sockets } fails { t3.Error } {
     loop {
-        match c.rpc.take(p.id)? {
+        let step = try c.rpc.take(p.id)
+        c.flush()
+        match step? {
             .Done(json) => return .Some(decode<T>(p.what, json)?)
-            .Nothing => { c.flush(); return .None }
+            .Nothing => return .None
             // Not expected for a call.
             .Item(_) => continue
         }
@@ -160,9 +162,9 @@ pub fn Client.stream<T: std.Json>(mut c: Client, method: str, payload: std.json.
 
 /// The next item if it is there. The server sends more only when what it sent has been taken.
 pub fn Client.glance<T: std.Json>(mut c: Client, s: Subscription<T>) -> Next<T> needs { t3.Sockets } fails { t3.Error } {
-    let step = c.rpc.take(s.id)?
+    let step = try c.rpc.take(s.id)
     c.flush()
-    match step {
+    match step? {
         .Item(json) => .Item(decode<T>(s.what, json)?)
         .Done(_) => .Ended
         .Nothing => .Silent
