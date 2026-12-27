@@ -134,6 +134,8 @@ def env_theme(
     as_json: JsonFlag = False,
 ) -> None:
     """Show current/available themes or switch theme/appearance."""
+    if theme_id is not None and (set_theme is not None or appearance is not None):
+        fail("--inspect cannot be combined with --set or --appearance")
 
     async def go(t3: T3Client) -> int:
         if set_theme is not None or appearance is not None:
@@ -154,6 +156,11 @@ def env_theme(
         read = await t3.call(THEME_READ, read_params)
         if as_json:
             echo_json(read)
+            return EXIT_OK
+        if theme_id is not None:
+            if read.theme is None:
+                fail(f"no theme definition returned for {theme_id!r}")
+            echo_json(read.theme)
             return EXIT_OK
         typer.echo(f"current:  {read.current}")
         typer.echo(f"built-in: {', '.join(read.built_in)}")
