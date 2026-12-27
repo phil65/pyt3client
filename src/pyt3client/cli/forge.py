@@ -116,15 +116,8 @@ def pr_list(
     run_mcp(ctx, go)
 
 
-type PrInclude = Literal["body", "checks", "threads", "comments", "diff", "artifacts"]
-_PR_INCLUDES: dict[str, PrInclude] = {
-    "body": "body",
-    "checks": "checks",
-    "threads": "threads",
-    "comments": "comments",
-    "diff": "diff",
-    "artifacts": "artifacts",
-}
+# No `type` alias: typer only shows the choices in `--help` for a plain `Literal`.
+PrInclude = Literal["body", "checks", "threads", "comments", "diff", "artifacts"]
 
 
 @pr_app.command("show")
@@ -133,21 +126,11 @@ def pr_show(
     number: Annotated[int | None, typer.Argument(help="PR number.")] = None,
     repo: Annotated[str | None, typer.Option("--repo", help="Repository (`owner/repo`).")] = None,
     include: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--include",
-            help="Extra detail: body, checks, threads, comments, diff, artifacts (repeatable).",
-        ),
+        list[PrInclude] | None, typer.Option("--include", help="Extra detail (repeatable).")
     ] = None,
     as_json: JsonFlag = False,
 ) -> None:
     """Read a pull request's state, checks, and optional details."""
-    sections: list[PrInclude] = []
-    for raw in include or []:
-        section = _PR_INCLUDES.get(raw)
-        if section is None:
-            fail(f"unknown --include section {raw!r}; expected one of {', '.join(_PR_INCLUDES)}")
-        sections.append(section)
 
     async def go(t3: T3Client) -> int:
         params = PullRequestReadInput()
@@ -155,8 +138,8 @@ def pr_show(
             params.number = number
         if repo is not None:
             params.repository = repo
-        if sections:
-            params.include = sections
+        if include:
+            params.include = include
         pr = await t3.call(PULL_REQUEST_READ, params)
         if as_json:
             echo_json(pr)

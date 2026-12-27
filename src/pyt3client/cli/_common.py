@@ -73,7 +73,8 @@ NEWEST_POSITION = 9_007_199_254_740_991
 READ_ITEM_MAX_CHARS = 20_000
 _MESSAGE_ITEM_TYPES = frozenset({"user_message", "assistant_message"})
 
-type ThreadStatus = Literal[
+# No `type` alias: typer only shows the choices in `--help` for a plain `Literal`.
+ThreadStatus = Literal[
     "idle",
     "preparing",
     "queued",

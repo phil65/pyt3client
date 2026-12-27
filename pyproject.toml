@@ -44,7 +44,7 @@ pyt3 = "pyt3client.cli:app"
 
 [project.optional-dependencies]
 # The `pyt3` command line tool.
-cli = ["typer>=0.29"]
+cli = ["typer>=0.30"]
 # The native WebSocket RPC (`pyt3client.native`).
 native = ["websockets>=17"]
 
@@ -58,7 +58,7 @@ dev = [
   "pytest-asyncio",
   "pytest-cov",
   "pytest-xdist",  # CI runs the tests in parallel (-n auto)
-  "typer>=0.29",
+  "typer>=0.30",
 ]
 benchmark = ["pyinstrument"]
 # Regenerates src/pyt3client/models/tools.py: `uv run --group codegen scripts/generate_models.py`

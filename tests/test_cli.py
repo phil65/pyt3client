@@ -163,6 +163,13 @@ def invoke(server: FakeMcpServer | FakeOAuthServer, *args: str, stdin: str | Non
     return CliRunner().invoke(app, list(args), obj=runtime, input=stdin)
 
 
+@pytest.mark.parametrize("args", [("pr", "show", "--include"), ("threads", "--status")])
+def test_repeatable_choices_are_known_to_typer(args: tuple[str, ...]) -> None:
+    result = CliRunner().invoke(app, [*args, "bogus"])
+    assert result.exit_code == 2
+    assert "is not one of" in result.output  # typer's own message for choices
+
+
 def test_login_saves_owner_only_credentials(config_home: Path) -> None:
     result = invoke(FakeOAuthServer(), "login", "http://t3.test", "PLAINCODE", "--access", "auto")
     assert result.exit_code == 0, result.output
