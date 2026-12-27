@@ -1,0 +1,88 @@
+#:schema https://raw.githubusercontent.com/phil65/repodeck/main/schema/repodeck.schema.json
+schema_version = 1
+
+[[watch]]
+name = "T3 Code MCP tools"
+type = "github-release"
+repo = "pingdotgg/t3code"
+prefix = "v"
+include_prereleases = true
+pin_json = "schemas/mcp_tools.json#serverInfo.version"
+url = "https://github.com/pingdotgg/t3code/releases"
+code = [
+  "schemas/mcp_tools.json",
+  "crates/t3client/src/models/tools.rs",
+  "crates/t3client-py/python/t3client_rs/tools.py",
+  "crates/t3client-codegen/",
+  "crates/t3client-cli/",
+]
+playbook = "AGENTS.md"
+
+[[watch]]
+name = "T3 Code native RPC & auth contracts"
+type = "github-commits"
+repo = "pingdotgg/t3code"
+branch = "main"
+paths = [
+  "packages/contracts/src/orchestratorMcp.ts",
+  "packages/contracts/src/orchestrationV2.ts",
+  "packages/contracts/src/orchestrationV2ShellWire.ts",
+  "packages/contracts/src/environment.ts",
+  "packages/contracts/src/environmentHttp.ts",
+  "packages/contracts/src/auth.ts",
+  "packages/contracts/src/peerLink.ts",
+  "packages/contracts/src/rpc.ts",
+  "packages/contracts/src/modelSelection.ts",
+  "apps/server/src/mcp/McpHttpServer.ts",
+  "apps/server/src/peer/PeerMcpClient.ts",
+  "apps/server/src/peer/PeerLinks.ts",
+]
+pin = "e642c1fa8fc2a4ee34376427185afc6b5859538d"
+url = "https://github.com/pingdotgg/t3code/tree/main/packages/contracts/src"
+code = [
+  "crates/t3client/src/native/",
+  "crates/t3client/src/auth.rs",
+  "crates/t3client/src/mcp.rs",
+  "crates/t3client/src/models/auth.rs",
+  "crates/t3client/src/models/environment.rs",
+  "crates/t3client-py/python/t3client_rs/models.py",
+]
+playbook = "AGENTS.md"
+
+[[watch]]
+name = "pyt3client"
+type = "github-release"
+repo = "phil65/pyt3client"
+prefix = "v"
+pin = "v0.12.0"
+url = "https://github.com/phil65/pyt3client/releases"
+code = ["crates/"]
+playbook = "AGENTS.md"
+
+[[tasks]]
+id = "sync-t3code"
+name = "Sync t3client-rs with latest T3 Code release"
+kind = "sync"
+watch = "T3 Code MCP tools"
+playbook = "AGENTS.md"
+prompt = "Download the latest pingdotgg/t3code linux-x64 release into a scratch directory, start an isolated server with Labs settings enabled and a git repo with a GitHub remote, run `cargo run -p t3client-codegen -- fetch` to re-snapshot schemas/mcp_tools.json and regenerate the Rust and Python tool types, inspect upstream diffs in packages/contracts/src and apps/server/src/{mcp,auth,peer} to sync native RPC/auth/CLI changes, update AGENTS.md and .repodeck.toml pins, and run the checks, unit tests, and integration tests."
+
+[[tasks]]
+id = "regen-models"
+name = "Regenerate MCP tool types from committed snapshot"
+kind = "sync"
+watch = "T3 Code MCP tools"
+cmd = "cargo run -p t3client-codegen -- generate"
+
+[[tasks]]
+id = "check-rust"
+name = "Format, clippy & test workspace"
+kind = "verify"
+cmd = "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+cadence = "7d"
+
+[[tasks]]
+id = "test-py"
+name = "Lint, type-check & test Python PyO3 bindings"
+kind = "verify"
+cmd = "cd crates/t3client-py && uv sync && uv run ruff check && uv run ruff format --check && uv run pyright && uv run pytest -q"

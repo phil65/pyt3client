@@ -52,3 +52,8 @@ pub use models::auth::{SignIn, T3Credentials, T3NativeCredentials};
 pub use models::environment::EnvironmentDescriptor;
 pub use models::wait::ThreadWaitResult;
 pub use tool::{AnyTool, ToolSpec};
+
+/// Compiles the README's examples.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
