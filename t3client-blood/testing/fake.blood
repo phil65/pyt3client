@@ -1,0 +1,422 @@
+/// A T3 Code environment in memory: its sign-in, its `/mcp` and its native RPC. It is as strict as the real one about
+/// what a client has to send.
+namespace t3.testing
+
+pub const URL: str = "http://t3.test"
+pub const TOKEN: str = "test-token"
+pub const REDIRECT: str = "http://127.0.0.1/t3client-blood"
+
+/// What a tool answers.
+@derive(std.Eq)
+pub struct Rule {
+    pub tool: str
+    /// Only when the arguments, as JSON, contain this.
+    pub when: str = ""
+    /// The whole result of `tools/call`, as JSON; see [[ok]] and [[refusal]].
+    pub result: str
+    /// How often it holds. The rules after it come next.
+    pub times: u64 = 1_000_000
+}
+
+/// Something that goes wrong once, when the body of a request contains `when`.
+@derive(std.Eq)
+pub struct Fault {
+    /// For a `GET`, its path; for a `DELETE`, `DELETE`.
+    pub when: str
+    pub skip: u64 = 0
+    pub times: u64 = 1
+    pub how: Trouble
+}
+
+@derive(std.Eq)
+pub enum Trouble {
+    Refuse
+    TimeOut
+    Status { code: u16, body: str }
+}
+
+/// How the native socket answers a request: with these messages, where `#` stands for the request's ID. `<ack>` waits for
+/// an ack, `<close>` ends the connection.
+@derive(std.Eq)
+pub struct Script { pub method: str, pub says: Vec<str>, pub times: u64 = 1_000_000 }
+
+@derive(std.Eq)
+pub struct Seen { pub method: str, pub url: str, pub headers: Vec<(str, str)>, pub body: str }
+
+pub fn Seen.header(s: Seen, name: str) -> Option<str> {
+    for (n, v) in s.headers { if n.eq_ignore_ascii_case(name) { return .Some(v.clone()) } }
+    .None
+}
+
+/// What the server is like, and what it has seen.
+pub struct World {
+    pub environment_id: str = "env-1"
+    pub label: str = "test"
+    pub base_url: str = URL
+    // --- `/mcp`
+    pub tools: Vec<Rule> = []
+    /// Answers with an event stream instead of JSON.
+    pub sse: bool = false
+    /// Answers `tools/list` in pages of this many tools.
+    pub page_size: u64 = 0
+    /// What `tools/list` says, instead of the names in `tools`.
+    pub listed: Vec<str> = []
+    /// Forgets the session before the next request, as after a restart.
+    pub drop_session_once: bool = false
+    pub sessions_opened: u64 = 0
+    pub session: str = ""
+    /// The tools called, with their arguments as JSON.
+    pub calls: Vec<(str, str)> = []
+    // --- Sign-in
+    pub codes: Vec<str> = ["PLAINCODE", "AUTO-23456789ABCD"]
+    pub revocation: bool = true
+    pub decisions: Vec<str> = []
+    pub revoked: Vec<str> = []
+    pub challenge: str = ""
+    pub ticket_status: u16 = 200
+    /// What `/oauth/token` and `/oauth/mcp/token` say instead of a token.
+    pub bad_token: str = ""
+    // --- The native socket
+    pub scripts: Vec<Script> = []
+    /// Every message the client sent.
+    pub sent: Vec<str> = []
+    pub sockets: Vec<str> = []
+    pub incoming: Vec<str> = []
+    /// What comes after an ack.
+    pub waiting: Vec<str> = []
+    pub open: bool = false
+    pub gone: bool = false
+    // --- HTTP
+    pub faults: Vec<Fault> = []
+    pub seen: Vec<Seen> = []
+    /// Of the answers that nobody has read yet.
+    pub bodies: Vec<str> = []
+}
+
+/// Looks at the world, and changes it.
+pub service Control {
+    fn world() -> World
+    fn set(w: World)
+}
+
+/// Adds what a tool answers.
+pub fn answer(tool: str, result: str) needs { Control } { answer_when(tool, "", result) }
+
+pub fn answer_when(tool: str, when: str, result: str) needs { Control } {
+    let w = Control.world()
+    w.tools.push(Rule { tool: tool.clone(), when: when.clone(), result: result.clone() })
+    Control.set(w)
+}
+
+/// Answers once; what is added later comes next.
+pub fn answer_once(tool: str, result: str) needs { Control } {
+    let w = Control.world()
+    w.tools.push(Rule { tool: tool.clone(), result: result.clone(), times: 1 })
+    Control.set(w)
+}
+
+pub fn fault(f: Fault) needs { Control } {
+    let w = Control.world()
+    w.faults.push(f.clone())
+    Control.set(w)
+}
+
+pub fn script(method: str, says: Vec<str>) needs { Control } {
+    let w = Control.world()
+    w.scripts.push(Script { method: method.clone(), says: says.clone() })
+    Control.set(w)
+}
+
+/// The messages that answer a native call with a value.
+pub fn success(value: str) -> Vec<str> { ["{\"_tag\":\"Exit\",\"requestId\":\"#\",\"exit\":{\"_tag\":\"Success\",\"value\":$value}}"] }
+
+pub fn chunk(values: str) -> str { "{\"_tag\":\"Chunk\",\"requestId\":\"#\",\"values\":$values}" }
+
+pub fn failure(error: str) -> Vec<str> { ["{\"_tag\":\"Exit\",\"requestId\":\"#\",\"exit\":{\"_tag\":\"Failure\",\"cause\":[{\"_tag\":\"Fail\",\"error\":$error}]}}"] }
+
+/// A tool's result: as JSON text, and as `structuredContent`.
+pub fn ok(payload: str) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(payload)}}],\"structuredContent\":$payload}" }
+
+/// The same from a tool without an output schema.
+pub fn text_only(payload: str) -> str { "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(payload)}}]}" }
+
+pub fn refusal(code: str, message: str) -> str {
+    let failure = "{\"_tag\":\"OrchestratorMcpFailure\",\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}"
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(failure)}}],\"isError\":true}"
+}
+
+/// The calls of one tool, as JSON.
+pub fn calls_of(tool: str) -> Vec<str> needs { Control } {
+    let out: Vec<str> = []
+    for (name, arguments) in Control.world().calls { if name == tool { out.push(arguments.clone()) } }
+    out
+}
+
+/// The native requests, as `method payload`, without the random `commandId`.
+pub fn requests() -> Vec<str> needs { Control } {
+    let out: Vec<str> = []
+    for text in Control.world().sent {
+        let v = std.json.Value.parse(text) ?? .Null
+        if word(v, "_tag") != "Request" { continue }
+        let payload = std.json.object()
+        if v.get_view("payload") is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() { if keys[i] != "commandId" && keys[i] != "messageId" { payload.push(keys[i], values[i].clone()) } }
+        }
+        out.push("${word(v, "tag")} ${payload.finish().encode()}")
+    }
+    out
+}
+
+priv fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(w) { w.as_str() ?? "" } else { "" } }
+
+// --- HTTP ---------------------------------------------------------------------------------------
+
+priv struct Reply { status: u16, body: str = "", headers: Vec<(str, str)> = [] }
+
+priv fn json(status: u16, body: str) -> Reply { Reply { status, body: body.clone(), headers: [("content-type", "application/json")] } }
+
+priv fn form(body: str, key: str) -> str { std.url.query_param(body, key) ?? "" }
+
+priv fn World.respond(mut w: World, s: Seen) -> Reply {
+    let at = s.url.find("://") ?? 0
+    let path: str = s.url[s.url.find_from("/", at + 3) ?? s.url.len()..s.url.len()].clone()
+    match "${s.method} $path" {
+        "GET /.well-known/t3/environment" => return json(200, "{\"environmentId\":\"${w.environment_id}\",\"label\":\"${w.label}\",\"platform\":{\"os\":\"linux\",\"arch\":\"x64\"},\"serverVersion\":\"test\",\"capabilities\":{\"mcpApprovalCodes\":true}}"),
+        "GET /.well-known/oauth-authorization-server" => {
+            let b = w.base_url
+            let more = if w.revocation { ",\"revocation_endpoint\":\"$b/oauth/mcp/revoke\"" } else { "" }
+            return json(200, "{\"issuer\":\"$b\",\"authorization_endpoint\":\"$b/oauth/mcp/authorize\",\"token_endpoint\":\"$b/oauth/mcp/token\",\"registration_endpoint\":\"$b/oauth/mcp/register\",\"scopes_supported\":[\"orchestration:read\",\"orchestration:operate\"]$more}")
+        }
+        "POST /oauth/mcp/register" => {
+            if !s.body.contains("\"redirect_uris\":[\"$REDIRECT\"]") { return json(400, "{\"error\":\"invalid_redirect_uri\"}") }
+            return json(201, "{\"client_id\":\"client-1\",\"client_name\":\"x\",\"redirect_uris\":[\"$REDIRECT\"]}")
+        }
+        "POST /oauth/mcp/decision" => return w.decide(s.body),
+        "POST /oauth/mcp/token" => {
+            let hash = std.crypto.sha256(form(s.body, "code_verifier"))
+            let proof = ""
+            std.enc.push_base64(mut proof, hash, 32, .Url)
+            if proof.replace("=", "") != w.challenge || form(s.body, "code") != "auth-code" { return json(400, "{\"error\":\"invalid_grant\",\"error_description\":\"PKCE mismatch\"}") }
+            return json(200, if w.bad_token != "" { w.bad_token.clone() } else { "{\"access_token\":\"mcp-token\",\"token_type\":\"Bearer\",\"expires_in\":2592000,\"scope\":\"orchestration:read orchestration:operate\"}" })
+        }
+        "POST /oauth/mcp/revoke" => {
+            w.revoked.push(form(s.body, "token"))
+            return Reply { status: 200 }
+        }
+        "POST /oauth/token" => {
+            if w.bad_token != "" { return json(200, w.bad_token) }
+            if form(s.body, "subject_token") != "GOOD" { return json(400, "{\"error\":\"invalid_grant\"}") }
+            return json(200, "{\"access_token\":\"bearer-1\",\"expires_in\":3600,\"scope\":\"a b\"}")
+        }
+        "POST /api/auth/websocket-ticket" => {
+            if w.bad_token != "" { return json(200, w.bad_token) }
+            if w.ticket_status != 200 { return json(w.ticket_status, "{\"error\":\"unauthorized\"}") }
+            return json(200, "{\"ticket\":\"t/1+\",\"expiresAt\":\"x\"}")
+        }
+        "POST /mcp" | "DELETE /mcp" => return w.mcp(s),
+        _ => return Reply { status: 404, body: "${s.method} $path" },
+    }
+}
+
+/// Checks the approval as upstream's McpOAuth.ts does.
+priv fn World.decide(mut w: World, body: str) -> Reply {
+    let v = std.json.Value.parse(body) ?? .Null
+    let .Some(a) = v.get_view("authorization") else { return json(400, "{}") }
+    let .Some(d) = v.get_view("decision") else { return json(400, "{}") }
+    w.decisions.push(d.encode())
+    if word(a, "code_challenge_method") != "S256" || word(a, "resource") != "${w.base_url}/mcp" || word(a, "client_id") != "client-1" { return json(400, "{\"message\":\"bad authorization\"}") }
+    if !w.codes.contains(word(d, "code")) { return json(400, "{\"_tag\":\"AuthMcpApprovalError\",\"message\":\"That code is not valid.\"}") }
+    w.challenge = word(a, "code_challenge")
+    json(200, "{\"redirectTo\":\"$REDIRECT?code=auth-code&state=${word(a, "state")}\"}")
+}
+
+priv fn World.mcp(mut w: World, s: Seen) -> Reply {
+    if s.header("origin").is_some() { return Reply { status: 403 } }
+    if s.header("authorization") != .Some("Bearer $TOKEN") { return json(401, "{\"error\":\"invalid_token\"}") }
+    if s.method == "DELETE" {
+        w.session = ""
+        return Reply { status: 200 }
+    }
+    let m = std.json.Value.parse(s.body) ?? .Null
+    let method = word(m, "method")
+    let id = if m.get_view("id") is .Some(i) { i.encode() } else { "null" }
+    if method == "initialize" {
+        w.sessions_opened += 1
+        w.session = "session-${w.sessions_opened}"
+        let r = w.result(id, "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"T3 Code\",\"version\":\"test\"}}")
+        r.headers.push(("mcp-session-id", w.session.clone()))
+        return r
+    }
+    if w.drop_session_once {
+        w.drop_session_once = false
+        w.session = ""
+    }
+    if w.session == "" || s.header("mcp-session-id") != .Some(w.session.clone()) { return Reply { status: 404 } }
+    if s.header("mcp-protocol-version") != .Some("2025-06-18") { return Reply { status: 400 } }
+    match method {
+        "notifications/initialized" => Reply { status: 202 },
+        "tools/list" => {
+            let all: Vec<str> = w.listed.clone()
+            if all.len() == 0 { all = ["{\"name\":\"${t.tool}\",\"inputSchema\":{\"type\":\"object\"}}" for t in w.tools] }
+            let from: u64 = if m.get_view("params") is .Some(p) { std.num.parse_u64(word(p, "cursor")) ?? 0 } else { 0 }
+            let to = if w.page_size > 0 { std.num.min(from + w.page_size, all.len()) } else { all.len() }
+            let more = if to < all.len() { ",\"nextCursor\":\"$to\"" } else { "" }
+            w.result(id, "{\"tools\":[${std.text.join(all.slice(from, to), ",")}]$more}")
+        }
+        "tools/call" => w.call(id, m),
+        _ => w.error(id, -32601, "Unknown method $method"),
+    }
+}
+
+priv fn World.call(mut w: World, id: str, m: std.json.Value) -> Reply {
+    let .Some(p) = m.get_view("params") else { return Reply { status: 400 } }
+    let tool = word(p, "name")
+    let arguments = if p.get_view("arguments") is .Some(a) { a.encode() } else { "{}" }
+    w.calls.push((tool.clone(), arguments.clone()))
+    if tool == "t3_thread_wait" {
+        let ms = if p.get_view("arguments") is .Some(a) && a.get_view("timeoutMs") is .Some(t) { t.as_f64() ?? 0.0 } else { 0.0 }
+        if ms < 1.0 || ms > 45_000.0 { return w.result(id, refusal("orchestration_error", "timeoutMs ($ms) must be between 1 and 45000 ms")) }
+    }
+    for i in 0..w.tools.len() {
+        if w.tools[i].tool == tool && w.tools[i].times > 0 && arguments.contains(w.tools[i].when) {
+            w.tools[i].times -= 1
+            let result = w.tools[i].result.clone()
+            return w.result(id, result)
+        }
+    }
+    w.error(id, -32602, "Tool $tool not found")
+}
+
+priv fn World.result(w: World, id: str, result: str) -> Reply { w.message("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}") }
+
+priv fn World.error(w: World, id: str, code: i64, message: str) -> Reply {
+    json(200, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}")
+}
+
+priv fn World.message(w: World, message: str) -> Reply {
+    if !w.sse { return json(200, message) }
+    let progress = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}"
+    Reply { status: 200, body: "event: message\r\ndata: $progress\r\n\r\nevent: message\r\ndata: $message\r\n\r\n", headers: [("content-type", "text/event-stream")] }
+}
+
+/// The fault for this request, if there is one.
+priv fn World.trouble(mut w: World, s: Seen) -> Option<Trouble> {
+    for i in 0..w.faults.len() {
+        let hit = if s.method == "POST" { s.body.contains(w.faults[i].when) || s.url.contains(w.faults[i].when) } else { s.url.contains(w.faults[i].when) || s.method == w.faults[i].when }
+        if !hit || w.faults[i].times == 0 { continue }
+        if w.faults[i].skip > 0 { w.faults[i].skip -= 1; continue }
+        w.faults[i].times -= 1
+        return .Some(w.faults[i].how.clone())
+    }
+    .None
+}
+
+// --- The native socket --------------------------------------------------------------------------
+
+/// Takes a message of the client.
+priv fn World.hear(mut w: World, text: str) {
+    w.sent.push(text.clone())
+    let v = std.json.Value.parse(text) ?? .Null
+    match word(v, "_tag") {
+        "Request" => {
+            let method = word(v, "tag")
+            let id = word(v, "id")
+            for i in 0..w.scripts.len() {
+                if w.scripts[i].method != method || w.scripts[i].times == 0 { continue }
+                w.scripts[i].times -= 1
+                let held = false
+                for s in w.scripts[i].says {
+                    if s == "<ack>" { held = true }
+                    let line = s.replace("\"#\"", "\"$id\"")
+                    if held { w.waiting.push(line) } else { w.incoming.push(line) }
+                }
+                return
+            }
+        }
+        "Ack" => {
+            if w.waiting.len() == 0 { return }
+            let rest: Vec<str> = []
+            let held = false
+            for i in 1..w.waiting.len() {
+                if w.waiting[i] == "<ack>" { held = true }
+                if held { rest.push(w.waiting[i].clone()) } else { w.incoming.push(w.waiting[i].clone()) }
+            }
+            w.waiting = rest
+        }
+        _ => {}
+    }
+}
+
+priv fn gone() -> t3.Error { .Rpc { tag: "socket", message: "the connection closed: code 1000", cause: .None } }
+
+/// The environment. Provide a [[std.sys.Clock.Test]] with it: waiting for a message that does not come moves that clock.
+pub layer Fake: http.Client, t3.Sockets, Control needs { std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World {})
+    let cap: http.BodyMintCap = http.next_client_issuer()
+
+    fn world() -> World { std.sync.Shared.with_mutex(state, { w => w.clone() }) }
+    fn set(w: World) { std.sync.Shared.with_mutex(state, { mut old => old = w.clone() }) }
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let body = match req.body { .Json { data } | .Text { data } => data.clone(), .Bytes { data } => std.text.from_utf8_lossy(data), .Empty => "" }
+        let headers = [(h.name.clone(), std.text.from_utf8_lossy(h.value)) for h in req.headers.entries()]
+        let s = Seen { method: std.text.upper(http.method_name(req.method)), url: req.url.clone(), headers, body }
+        let answer: Result<(Reply, u64), Trouble> = std.sync.Shared.with_mutex(state, { mut w =>
+            w.seen.push(s.clone())
+            let bad = w.trouble(s)
+            if bad is .Some(t) && !(t is .Status) { return Result<(Reply, u64), Trouble>.Err(t.clone()) }
+            let r = if bad is .Some(.Status { code, body }) { Reply { status: code, body: body.clone() } } else { w.respond(s) }
+            w.bodies.push(r.body.clone())
+            Result<(Reply, u64), Trouble>.Ok((r, w.bodies.len() - 1))
+        })
+        match move answer {
+            .Ok((r, slot)) => {
+                let headers = http.ClientHeaders.new()
+                for (name, value) in r.headers { headers.append(name, value) ?? () }
+                http.OpenedResponse.new(r.status, headers, http.BodyHandle.mint(cap, slot.to_u32(), 0))
+            }
+            .Err(t) => {
+                let kind: http.RequestError = if t is .TimeOut { .Timeout { phase: .Header } } else { .Connect { detail: "connection refused" } }
+                fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind }
+            }
+        }
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let _ = max_bytes
+        let .Some((slot, _)) = http.BodyHandle.parts(cap, handle) else { return http.ClientBodyChunk { done: true } }
+        let body = std.sync.Shared.with_mutex(state, { mut w => std.mem.replace(mut w.bodies[slot.to_u64()], "") })
+        let bytes: [u8] = body
+        http.ClientBodyChunk { data: bytes.to_vec(), done: true }
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } { let _ = http.BodyHandle.unpack(cap, move handle) }
+    /// Nothing here uses it.
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let _ = (reqs, max_in_flight)
+        []
+    }
+
+    fn dial(url: str) -> u64 fails { t3.Error } {
+        std.sync.Shared.with_mutex(state, { mut w => w.sockets.push(url.clone()); w.open = true; w.gone = false; w.sockets.len() })
+    }
+    fn send(socket: u64, text: str) fails { t3.Error } {
+        let _ = socket
+        let there = std.sync.Shared.with_mutex(state, { mut w => if w.open { w.hear(text) }; w.open })
+        if !there { fail gone() }
+    }
+    fn receive(socket: u64, timeout_ms: u64) -> Option<str> fails { t3.Error } {
+        let _ = socket
+        let next: Option<str> = std.sync.Shared.with_mutex(state, { mut w => w.take() })
+        if next == .Some("<close>") {
+            std.sync.Shared.with_mutex(state, { mut w => w.open = false })
+            fail gone()
+        }
+        if next.is_none() { std.sys.Clock.sleep(std.time.millis(timeout_ms.to_i64())) }
+        next
+    }
+    fn hang_up(socket: u64) {
+        let _ = socket
+        std.sync.Shared.with_mutex(state, { mut w => w.open = false; w.gone = true })
+    }
+}
+
+priv fn World.take(mut w: World) -> Option<str> { if w.incoming.len() == 0 { .None } else { (try w.incoming.remove(0)).ok() } }

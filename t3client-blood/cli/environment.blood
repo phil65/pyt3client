@@ -1,0 +1,321 @@
+/// The commands for projects, the environment, its models and the MCP servers of its agents.
+namespace t3.cli
+
+impl Word for t3.ThemeSetInputAppearance {
+    fn of(text: str) -> t3.ThemeSetInputAppearance { t3.ThemeSetInputAppearance.of(text) }
+    fn all() -> Vec<str> { ["light", "dark", "system"] }
+}
+impl Word for t3.ProjectCloneInputProtocol {
+    fn of(text: str) -> t3.ProjectCloneInputProtocol { t3.ProjectCloneInputProtocol.of(text) }
+    fn all() -> Vec<str> { ["auto", "ssh", "https"] }
+}
+impl Word for t3.WorktreeListInputRefKind {
+    fn of(text: str) -> t3.WorktreeListInputRefKind { t3.WorktreeListInputRefKind.of(text) }
+    fn all() -> Vec<str> { ["all", "local", "remote"] }
+}
+
+@derive(cli.Command)
+pub enum ProjectVerb {
+    /// Lists the projects.
+    List(Json),
+    /// Shows one project.
+    Show(ProjectShow),
+    /// Creates a project (needs a full-access sign-in).
+    Create(ProjectCreate),
+    /// Changes a project's settings (needs a full-access sign-in).
+    Update(ProjectUpdate),
+    /// Deletes a project (needs a full-access sign-in).
+    Delete(ProjectDelete),
+    /// Clones a repository on the server.
+    Clone(ProjectClone),
+    /// Lists git branches and worktrees.
+    Worktrees(Worktrees),
+}
+
+@derive(cli.Command)
+priv struct ProjectShow {
+    @cli.Command(positional: true, help: "Project ID, or a folder inside a project") project: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ProjectCreate {
+    @cli.Command(positional: true, help: "Title") title: str,
+    @cli.Command(positional: true, help: "Folder on the server") workspace_root: Option<str>,
+    @cli.Command(help: "Create the folder if it is missing") create_dir: bool,
+    @cli.Command(value_name: "ID", help: "Default provider instance") provider: Option<str>,
+    @cli.Command(help: "Default model") model: Option<str>,
+    @cli.Command(value_name: "ID=VALUE", help: "Option of the default model (repeatable)") option: Vec<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ProjectUpdate {
+    @cli.Command(positional: true, help: "Project ID or its folder") project: str,
+    @cli.Command(help: "New title") title: Option<str>,
+    @cli.Command(value_name: "PATH", help: "New folder") workspace_root: Option<str>,
+    @cli.Command(value_name: "ID", help: "Default provider instance") provider: Option<str>,
+    @cli.Command(help: "Default model") model: Option<str>,
+    @cli.Command(value_name: "ID=VALUE", help: "Option of the default model (repeatable)") option: Vec<str>,
+    @cli.Command(help: "Where new threads work by default") env_mode: Option<Pick<t3.ThreadEnvMode>>,
+    @cli.Command(negatable: true, help: "Pull before a worktree is made") auto_pull: Option<bool>,
+    @cli.Command(negate: "--unpin", help: "Pin it; `--unpin`: unpin it") pin: Option<bool>,
+    @cli.Command(negate: "--unarchive", help: "Archive it; `--unarchive`: unarchive it") archive: Option<bool>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ProjectDelete {
+    @cli.Command(positional: true, help: "Project ID or its folder") project: str,
+    @cli.Command(help: "Even if it still has threads") force: bool,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ProjectClone {
+    @cli.Command(positional: true, help: "Destination folder on the server") destination: str,
+    @cli.Command(help: "Git URL to clone") url: Option<str>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository of a forge") repo: Option<str>,
+    @cli.Command(help: "Forge of --repo, such as github") provider: Option<str>,
+    @cli.Command(help: "Protocol") protocol: Option<Pick<t3.ProjectCloneInputProtocol>>,
+    @cli.Command(default: "3600", value_name: "SECONDS", help: "How long the clone may take") timeout: f64,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Worktrees {
+    @cli.Command(value_name: "ID", help: "Thread whose repository to list") thread: Option<str>,
+    @cli.Command(value_name: "TEXT", help: "Only refs that contain this") query: Option<str>,
+    @cli.Command(help: "Which refs") kind: Option<Pick<t3.WorktreeListInputRefKind>>,
+    @cli.Command(help: "How many at most (1-200)") limit: Option<i64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+pub enum EnvVerb {
+    /// Shows version, platform, preferences and the load of the machine.
+    Info(Json),
+    /// Changes the environment's preferences.
+    Prefs(Prefs),
+    /// Shows the themes, or switches theme or appearance.
+    Theme(Theme),
+}
+
+@derive(cli.Command)
+priv struct Prefs {
+    @cli.Command(help: "Where new threads work by default") default_env_mode: Option<Pick<t3.ThreadEnvMode>>,
+    @cli.Command(negate: "--worktrees-from-local", help: "Start new worktrees from origin; `--worktrees-from-local`: start them from the local branch") worktrees_from_origin: Option<bool>,
+    @cli.Command(negatable: true, help: "Look for updates of the providers") provider_update_checks: Option<bool>,
+    @cli.Command(help: "Print JSON (it always does)") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Theme {
+    @cli.Command(value_name: "ID", help: "Switch to this theme") set: Option<str>,
+    @cli.Command(help: "Switch the appearance") appearance: Option<Pick<t3.ThemeSetInputAppearance>>,
+    @cli.Command(value_name: "ID", help: "Read the whole definition of a theme (with --json)") inspect: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+pub enum McpVerb {
+    /// Lists the MCP servers of the agents.
+    List(McpList),
+    /// Adds or changes a server (needs a full-access sign-in).
+    Set(McpSet),
+    /// Removes a server (needs a full-access sign-in).
+    Remove(McpRemove),
+}
+
+@derive(cli.Command)
+priv struct McpList {
+    @cli.Command(help: "Project ID or folder (default: the environment's servers)") project: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct McpSet {
+    @cli.Command(positional: true, help: "Name of the server") name: str,
+    @cli.Command(positional: true, help: "Its settings as JSON, `@file.json` or `-` (stdin)") spec: Option<str>,
+    @cli.Command(help: "URL of an HTTP server, instead of JSON") url: Option<str>,
+    @cli.Command(help: "Command of a stdio server, instead of JSON") command: Option<str>,
+    @cli.Command(allow_hyphen_values: true, help: "Argument of that command (repeatable)") arg: Vec<str>,
+    @cli.Command(help: "Save it switched off") disabled: bool,
+    @cli.Command(help: "Project ID or folder (default: for the environment)") project: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct McpRemove {
+    @cli.Command(positional: true, help: "Name of the server") name: str,
+    @cli.Command(help: "Project ID or folder (default: for the environment)") project: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+// --- Projects -----------------------------------------------------------------------------------
+
+priv fn projects(mut c: t3.Client, json: bool) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    let all = all_projects(mut c)?
+    if json { say_json(all)?; return OK }
+    for p in all { say("${p.id}\t${p.title}\t${p.workspace_root}")? }
+    OK
+}
+
+pub fn ProjectVerb.obey(v: ProjectVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    match v {
+        .List(a) => { let _ = projects(mut c, a.json)? }
+        .Show(a) => {
+            let id = project(mut c, a.project)?
+            let p = c.call(t3.project_read(t3.ProjectReadInput { project_id: id }))?
+            if a.json { say_json(p)?; return OK }
+            say("${p.title}  (${p.id})")?
+            say("root:  ${p.workspace_root}")?
+            if p.default_model_selection is .Some(m) { say("model: ${m.instance_id}/${m.model}")? }
+            if p.default_thread_env_mode is .Some(m) { say("env:   ${m.as_str()}")? }
+            if p.scripts.len() > 0 { say("scripts: ${std.text.join([s.name.clone() for s in p.scripts], ", ")}")? }
+        }
+        .Create(a) => {
+            let model = selection(a.provider, a.model, a.option)?
+            let p = c.call(t3.project_create(t3.ProjectCreateInput { title: a.title.clone(), workspace_root: a.workspace_root.clone(), create_workspace_root_if_missing: on(a.create_dir), default_model_selection: model }))?
+            if a.json { say_json(p)? } else { say("${p.id}\t${p.title}\t${p.workspace_root}")? }
+        }
+        .Update(a) => {
+            let model = selection(a.provider, a.model, a.option)?
+            let id = project(mut c, a.project, true)?
+            let p = c.call(t3.project_update(t3.ProjectUpdateInput {
+                project_id: id, title: a.title.clone(), workspace_root: a.workspace_root.clone(), default_model_selection: model,
+                default_thread_env_mode: picked(a.env_mode), auto_pull: a.auto_pull, pinned: a.pin, archived: a.archive,
+            }))?
+            if a.json { say_json(p)? } else { say("${p.id}\t${p.title}\t${p.workspace_root}")? }
+        }
+        .Delete(a) => {
+            let id = project(mut c, a.project, true)?
+            let p = c.call(t3.project_delete(t3.ProjectDeleteInput { project_id: id, force: on(a.force) }))?
+            if a.json { say_json(p)? } else { say("Deleted ${p.id} (${p.title}).")? }
+        }
+        .Clone(a) => {
+            if a.url.is_none() && a.repo.is_none() { fail stop("pass either --url or --repo") }
+            if a.timeout < 1.0 { fail Stop { message: "--timeout must be at least 1", code: 2 } }
+            let ms = millis(.Some(a.timeout))? ?? 0
+            let r = c.call_within(t3.project_clone(t3.ProjectCloneInput { destination_path: a.destination.clone(), remote_url: a.url.clone(), repository: a.repo.clone(), provider: a.provider.clone(), protocol: picked(a.protocol) }), ms)?
+            if a.json { say_json(r)? } else { say("${r.cwd}\t${r.remote_url}")? }
+        }
+        .Worktrees(a) => {
+            within("--limit", a.limit, 1, 200)?
+            let r = c.call(t3.worktree_list(t3.WorktreeListInput { thread_id: a.thread.clone(), query: a.query.clone(), ref_kind: picked(a.kind), limit: a.limit }))?
+            if a.json { say_json(r)?; return OK }
+            for w in r.refs { say("${if w.current { "*" } else { " " }} ${w.name}${if w.worktree_path is .Some(p) { "\t$p" } else { "" }}")? }
+        }
+    }
+    OK
+}
+
+// --- The environment ----------------------------------------------------------------------------
+
+priv fn number(n: t3.wire.Number) -> str { std.json.encode(n) }
+
+pub fn EnvVerb.obey(v: EnvVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    match v {
+        .Info(a) => {
+            let e = c.call(t3.environment_read(t3.EnvironmentReadInput {}))?
+            if a.json { say_json(e)?; return OK }
+            let kind: str = if e.platform.machine is .Some(m) { " ($m)" } else { "" }
+            say("${e.label}  (${e.environment_id})")?
+            say("version:  ${e.server_version}")?
+            say("platform: ${e.platform.os.as_str()}/${e.platform.arch.as_str()}$kind")?
+            if e.preferences.default_thread_env_mode is .Some(m) { say("env mode: $m")? }
+            if e.machine is .Some(m) {
+                let p = m.pressure.clone()
+                say("pressure: cpu=${p.cpu.as_str()} mem=${p.memory.as_str()} io=${p.io.as_str()} disk=${p.disk.as_str()}  (cpus=${number(m.cpu_count)}, mem=${number(m.memory_available_gb)}/${number(m.memory_total_gb)} GiB)")?
+            }
+        }
+        .Prefs(a) => say_json(c.call(t3.environment_preferences_update(t3.EnvironmentPreferencesUpdateInput {
+            default_thread_env_mode: picked(a.default_env_mode), new_worktrees_start_from_origin: a.worktrees_from_origin, enable_provider_update_checks: a.provider_update_checks,
+        }))?)?
+        .Theme(a) => {
+            if a.set.is_some() || a.appearance.is_some() {
+                let t = c.call(t3.theme_set(t3.ThemeSetInput { theme_id: a.set.clone(), appearance: picked(a.appearance) }))?
+                if a.json { say_json(t)? } else { say("theme=${t.theme_id ?? "None"}  appearance=${if t.appearance is .Some(x) { x.as_str() } else { "None" }}")? }
+                return OK
+            }
+            let t = c.call(t3.theme_read(t3.ThemeReadInput { theme_id: a.inspect.clone() }))?
+            if a.json { say_json(t)?; return OK }
+            say("current:  ${t.current}")?
+            say("built-in: ${std.text.join(t.built_in, ", ")}")?
+            if t.published.len() > 0 { say("custom:   ${std.text.join([p.id.clone() for p in t.published], ", ")}")? }
+        }
+    }
+    OK
+}
+
+priv fn models(mut c: t3.Client, json: bool) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    let all = c.call(t3.orchestrator_capabilities(t3.OrchestratorCapabilitiesInput {}))?
+    if json { say_json(all)?; return OK }
+    for p in all.providers {
+        say("${p.provider_instance_id}${if p.display_name is .Some(n) && n != "" { " ($n)" } else { "" }}  [${if p.can_run_child_task { "can run" } else { "unavailable" }}]")?
+        for x in p.constraints { say("    ! $x")? }
+        for m in p.models {
+            let options: Vec<str> = []
+            if m.options is .Some(list) { for o in list { options.push("${o.id}=${std.text.join([v.to_str() for v in o.values], "|")}") } }
+            say("  ${m.id}${if m.favorite == .Some(true) { " ★" } else { "" }}${if options.len() > 0 { "  (${std.text.join(options, ", ")})" } else { "" }}")?
+        }
+        if p.omitted_models is .Some(n) && n > 0 { say("  … $n more")? }
+    }
+    OK
+}
+
+// --- The MCP servers of the agents --------------------------------------------------------------
+
+const SERVER_KEYS: [str; 8] = ["args", "command", "eager", "enabled", "env", "headers", "oauth", "url"]
+
+priv fn McpSet.server(a: McpSet) -> t3.McpServerUpdateInputServer needs { std.sys.Stdio, std.sys.Fs } fails { Stop } {
+    let short = a.url.is_some() || a.command.is_some() || a.arg.len() > 0
+    let out = t3.McpServerUpdateInputServer { url: a.url.clone(), command: a.command.clone(), args: some_of(a.arg) }
+    if a.spec is .Some(spec) {
+        if short { fail stop("do not pass --url, --command or --arg together with a JSON spec") }
+        let raw = read_object(spec, "MCP server config")?
+        if raw is .Object { keys, .. } {
+            let known: Vec<str> = [k.clone() for k in SERVER_KEYS]
+            let unknown: Vec<str> = [k.clone() for k in keys.view_of() if !known.contains(k)]
+            unknown.sort()
+            if unknown.len() > 0 { fail stop("unknown key(s) in MCP server config: ${std.text.join(unknown, ", ")}") }
+        }
+        out = try { t3.wire.decode<t3.McpServerUpdateInputServer>(raw.encode())? } catch { bad => fail stop("invalid value: ${bad.field ?? "input"}: expected ${bad.expected}") }
+    } else if a.url.is_none() && a.command.is_none() {
+        fail stop("pass a JSON spec, --url, or --command")
+    } else if a.url.is_some() && (a.command.is_some() || a.arg.len() > 0) {
+        fail stop("pass either --url or --command/--arg, not both")
+    }
+    if a.disabled { out.enabled = .Some(false) }
+    out
+}
+
+pub fn McpVerb.obey(v: McpVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    match v {
+        .List(a) => {
+            let id = project_opt(mut c, a.project)?
+            let r = c.call(t3.mcp_servers_read(t3.McpServersReadInput { project_id: id }))?
+            if a.json { say_json(r)?; return OK }
+            let names: Vec<str> = [n.clone() for n in r.servers.keys_view()]
+            names.sort()
+            if names.len() == 0 { say("No MCP servers configured.")? }
+            for n in names {
+                let .Some(s) = r.servers.lookup(n) else { continue }
+                let target: str = if s.url is .Some(u) && u != "" { u.clone() } else { "${s.command ?? "None"} ${std.text.join(s.args ?? [], " ")}".trim() }
+                say("$n\t[${if s.enabled == .Some(false) { "disabled" } else { "enabled" }}]\t$target")?
+            }
+        }
+        .Set(a) => {
+            let server = a.server()?
+            let id = project_opt(mut c, a.project)?
+            let r = c.call(t3.mcp_server_update(t3.McpServerUpdateInput { name: a.name.clone(), server: .Some(server), project_id: id }))?
+            if a.json { say_json(r)? } else { say("Saved MCP server '${a.name}' (${r.servers.len()} total).")? }
+        }
+        .Remove(a) => {
+            let id = project_opt(mut c, a.project)?
+            let r = c.call(t3.mcp_server_update(t3.McpServerUpdateInput { name: a.name.clone(), server: .None, project_id: id }))?
+            if a.json { say_json(r)? } else { say("Removed MCP server '${a.name}' (${r.servers.len()} remaining).")? }
+        }
+    }
+    OK
+}

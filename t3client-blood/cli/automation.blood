@@ -1,0 +1,239 @@
+/// The commands for scheduled tasks and workflows.
+namespace t3.cli
+
+impl Word for t3.WorkflowInputStatus {
+    fn of(text: str) -> t3.WorkflowInputStatus { t3.WorkflowInputStatus.of(text) }
+    fn all() -> Vec<str> { ["running", "waiting", "paused", "completed", "stopped", "skipped", "cancelled"] }
+}
+
+@derive(cli.Command)
+pub enum ScheduleVerb {
+    /// Lists the scheduled tasks; with --id also prints the prompt.
+    List(ScheduleList),
+    /// Creates a task: pass one of --every, --at, --once or --webhook.
+    Create(ScheduleCreate),
+    /// Runs a task now.
+    Run(OfTask),
+    /// Deletes a task.
+    Delete(OfTask),
+}
+
+@derive(cli.Command)
+priv struct OfTask {
+    @cli.Command(positional: true, help: "ID of the scheduled task") task: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ScheduleList {
+    @cli.Command(help: "Project ID or folder (default: all projects)") project: Option<str>,
+    @cli.Command(help: "Read only this task") id: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ScheduleCreate {
+    @cli.Command(positional: true, help: "Project ID, or a folder inside a project") project: str,
+    @cli.Command(positional: true, help: "Prompt to run; `-` reads stdin") prompt: str,
+    @cli.Command(help: "Title of the task") title: Option<str>,
+    @cli.Command(value_name: "SECONDS", help: "Run in this interval (at least 60)") every: Option<i64>,
+    @cli.Command(value_name: "HH:MM", help: "Run at this time of the day (24 hours, local to the server)") at: Option<str>,
+    @cli.Command(value_name: "0-6", help: "Weekday for --at, from 0 = Sunday to 6 = Saturday (repeatable)") weekday: Vec<i64>,
+    @cli.Command(value_name: "TIME", help: "Run once at this ISO 8601 time") once: Option<str>,
+    @cli.Command(help: "Run when its webhook is called") webhook: bool,
+    @cli.Command(help: "Start a fresh thread on each run") fresh_session: bool,
+    @cli.Command(help: "Create it switched off") disabled: bool,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+pub enum WorkflowVerb {
+    /// Lists the runs.
+    List(WorkflowList),
+    /// Shows a run and its steps.
+    Show(OfRun),
+    /// Starts a run.
+    Start(WorkflowStart),
+    /// Delivers a signal, by RUN WAIT or by --workflow and --channel.
+    Signal(Signal),
+    /// Lists the questions that wait for an answer.
+    Questions(Questions),
+    /// Resumes a paused or stopped run.
+    Resume(OfRun),
+    /// Cancels a run.
+    Cancel(WorkflowCancel),
+    /// Stops the subagent of a thread's workflow.
+    Stop(WorkflowStop),
+}
+
+@derive(cli.Command)
+priv struct OfRun {
+    @cli.Command(positional: true, help: "Run ID") run: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct WorkflowList {
+    @cli.Command(help: "Only runs in this status") status: Option<Pick<t3.WorkflowInputStatus>>,
+    @cli.Command(value_name: "NAME", help: "Only runs of this workflow") workflow: Option<str>,
+    @cli.Command(help: "Only runs with this tag") tag: Option<str>,
+    @cli.Command(help: "Only runs about this subject") subject: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct WorkflowStart {
+    @cli.Command(positional: true, help: "Name of the workflow") workflow: str,
+    @cli.Command(help: "Idempotency key: the same key gives the same run") key: str,
+    @cli.Command(value_name: "JSON", help: "Its input as JSON, `@file.json` or `-` (stdin)") input: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Signal {
+    @cli.Command(positional: true, help: "Run ID") run: Option<str>,
+    @cli.Command(positional: true, help: "Name of the wait or question (from `t3b workflow questions`)") wait: Option<str>,
+    @cli.Command(value_name: "JSON", help: "What to deliver, as JSON, `@file.json` or `-` (stdin)") value: str,
+    @cli.Command(value_name: "NAME", help: "Workflow to signal (with --channel)") workflow: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Channel to signal (with --workflow)") channel: Option<str>,
+    @cli.Command(help: "ID of the signal, so that a second delivery does nothing") id: Option<str>,
+    @cli.Command(help: "Print JSON (it always does)") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Questions {
+    @cli.Command(value_name: "ID", help: "Only those of this run") run: Option<str>,
+    @cli.Command(help: "Print JSON (it always does)") json: bool,
+}
+
+@derive(cli.Command)
+priv struct WorkflowCancel {
+    @cli.Command(positional: true, help: "Run ID") run: str,
+    @cli.Command(help: "Why") reason: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct WorkflowStop {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "ID of the workflow's subagent") subagent: str,
+    @cli.Command(help: "Print JSON (it always does)") json: bool,
+}
+
+/// Whether `text` is a time such as `09:30`.
+priv fn is_time(text: str) -> bool {
+    let b: [u8] = text
+    if b.len() != 5 || b[2] != ':' { return false }
+    for i in [0u64, 1, 3, 4] { if b[i] < '0' || b[i] > '9' { return false } }
+    (b[0] < '2' || (b[0] == '2' && b[1] < '4')) && b[3] < '6'
+}
+
+priv fn ScheduleCreate.schedule(a: ScheduleCreate) -> t3.ScheduleTaskInputSchedule fails { Stop } {
+    let kinds: u64 = 0
+    for given in [a.every.is_some(), a.at.is_some(), a.once.is_some(), a.webhook] { if given { kinds += 1 } }
+    if kinds != 1 { fail stop("pass exactly one of --every, --at, --once, or --webhook") }
+    for d in a.weekday { within("--weekday", .Some(d), 0, 6)? }
+    if a.every is .Some(s) {
+        within("--every", .Some(s), 60, 1_000_000_000_000)?
+        return t3.ScheduleTaskInputSchedule { r#type: .Interval, every_ms: .Some(s * 1000) }
+    }
+    if a.at is .Some(t) {
+        if !is_time(t) { fail stop("invalid value: --at takes a time as HH:MM, got '$t'") }
+        return t3.ScheduleTaskInputSchedule { r#type: .FixedTime, time_of_day: .Some(t.clone()), weekdays: if a.weekday.len() > 0 { .Some(a.weekday.clone()) } else { .None } }
+    }
+    if a.once is .Some(t) { return t3.ScheduleTaskInputSchedule { r#type: .Once, run_at: .Some(t.clone()) } }
+    t3.ScheduleTaskInputSchedule { r#type: .Webhook }
+}
+
+priv fn kind_of(s: t3.ScheduleTaskOutputSchedule) -> str {
+    match s { .Interval => "interval", .FixedTime => "fixed_time", .Once => "once", .Webhook => "webhook", .Other(v) => text_of(v, "type") }
+}
+
+pub fn ScheduleVerb.obey(v: ScheduleVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    match v {
+        .List(a) => {
+            let id = project_opt(mut c, a.project)?
+            let r = c.call(t3.list_scheduled_tasks(t3.ListScheduledTasksInput { project_id: id, scheduled_task_id: a.id.clone() }))?
+            if a.json { say_json(r)?; return OK }
+            if r.tasks.len() == 0 { say("No scheduled tasks.")? }
+            for t in r.tasks {
+                say("${t.scheduled_task_id}\t[${if t.enabled { "on" } else { "off" }}]\t${kind_of(t.schedule)}\t${t.last_run_status.as_str()}\tnext=${t.next_run_at ?? "-"}\t${t.title}")?
+                if a.id.is_some() && t.prompt is .Some(p) { say("\n$p")? }
+            }
+        }
+        .Create(a) => {
+            let schedule = a.schedule()?
+            let prompt = message(a.prompt)?
+            let id = project(mut c, a.project)?
+            let t = c.call(t3.schedule_task(t3.ScheduleTaskInput {
+                project_id: .Some(id), prompt: .Some(prompt), schedule: .Some(schedule), title: a.title.clone(), fresh_session: on(a.fresh_session),
+                enabled: if a.disabled { .Some(false) } else { .None },
+            }))?
+            if a.json { say_json(t)?; return OK }
+            say("${t.scheduled_task_id}\t${t.title}")?
+            if t.webhook_url is .Some(u) && u != "" { say("webhook: $u")? }
+        }
+        .Run(a) => {
+            let r = c.call(t3.run_scheduled_task_now(t3.RunScheduledTaskNowInput { task_id: a.task.clone() }))?
+            if a.json { say_json(r)? } else { say("${r.task_id}\tthread=${r.thread_id ?? "None"}\t${r.last_run_status.as_str()}")? }
+        }
+        .Delete(a) => {
+            let r = c.call(t3.delete_scheduled_task(t3.DeleteScheduledTaskInput { scheduled_task_id: a.task.clone() }))?
+            if a.json { say_json(r)? } else { say("Deleted ${r.scheduled_task_id}.")? }
+        }
+    }
+    OK
+}
+
+/// Prints the run of a result in one line, or the whole result if it has none.
+priv fn say_run(r: t3.WorkflowOutput, json: bool, name: bool) needs { std.sys.Stdio } fails { Stop } {
+    if !json && r.run is .Some(run) { say("${run.run_id}\t[${run.status.as_str()}]${if name { "\t${run.workflow}" } else { "" }}")? } else { say_json(r)? }
+}
+
+priv fn Signal.input(a: Signal) -> t3.WorkflowInput needs { std.sys.Stdio, std.sys.Fs } fails { Stop } {
+    let by_run = a.run.is_some() || a.wait.is_some()
+    let by_channel = a.workflow.is_some() || a.channel.is_some()
+    if by_run && by_channel { fail stop("pass either RUN_ID WAIT or --workflow and --channel, not both") }
+    if !by_run && !by_channel { fail stop("pass RUN_ID WAIT, or --workflow and --channel") }
+    if by_run && a.wait.is_none() { fail stop("pass both RUN_ID and WAIT") }
+    if by_channel && (a.workflow.is_none() || a.channel.is_none()) { fail stop("pass both --workflow and --channel") }
+    t3.WorkflowInput {
+        action: .Signal, value: .Some(read_json(a.value, "signal value")?), run_id: a.run.clone(), wait: a.wait.clone(),
+        workflow: a.workflow.clone(), channel: a.channel.clone(), signal_id: a.id.clone(),
+    }
+}
+
+pub fn WorkflowVerb.obey(v: WorkflowVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    match v {
+        .List(a) => {
+            let r = c.call(t3.workflow(t3.WorkflowInput { action: .List, status: picked(a.status), tag: a.tag.clone(), subject: a.subject.clone() }))?
+            // The server cannot filter by name.
+            if a.workflow is .Some(name) && r.runs is .Some(all) { r.runs = .Some([x.clone() for x in all if x.workflow == name]) }
+            if a.json { say_json(r)?; return OK }
+            let runs = r.runs ?? []
+            if runs.len() == 0 { say("No workflow runs.")? }
+            for x in runs { say("${x.run_id}\t[${x.status.as_str()}]\t${x.workflow}\t${x.updated_at}")? }
+        }
+        .Show(a) => {
+            let r = c.call(t3.workflow(t3.WorkflowInput { action: .Read, run_id: .Some(a.run.clone()) }))?
+            if !a.json && r.run is .Some(run) {
+                say("${run.run_id}  [${run.status.as_str()}]  ${run.workflow}")?
+                for s in r.steps ?? [] { say("  ${s.name}\t[${s.status.as_str()}]")? }
+            } else { say_json(r)? }
+        }
+        .Start(a) => {
+            let input: Option<std.json.Value> = if a.input is .Some(i) { .Some(read_json(i, "workflow input")?) } else { .None }
+            say_run(c.call(t3.workflow(t3.WorkflowInput { action: .Start, workflow: .Some(a.workflow.clone()), idempotency_key: .Some(a.key.clone()), input }))?, a.json, true)?
+        }
+        .Signal(a) => say_json(c.call(t3.workflow(a.input()?))?)?
+        .Questions(a) => {
+            let r = c.call(t3.workflow(t3.WorkflowInput { action: .Questions }))?
+            if a.run is .Some(id) && r.questions is .Some(all) { r.questions = .Some([q.clone() for q in all if q.run_id == id]) }
+            say_json(r)?
+        }
+        .Resume(a) => say_run(c.call(t3.workflow(t3.WorkflowInput { action: .Resume, run_id: .Some(a.run.clone()) }))?, a.json, false)?
+        .Cancel(a) => say_run(c.call(t3.workflow(t3.WorkflowInput { action: .Cancel, run_id: .Some(a.run.clone()), reason: a.reason.clone() }))?, a.json, false)?
+        .Stop(a) => say_json(c.call(t3.workflow_stop(t3.WorkflowStopInput { thread_id: a.thread.clone(), subagent_id: a.subagent.clone() }))?)?
+    }
+    OK
+}

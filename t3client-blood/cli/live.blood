@@ -1,0 +1,365 @@
+/// The commands over the native WebSocket RPC: following a thread, approvals and other machines.
+namespace t3.cli
+
+/// How long a wait for the server may take before it looks for Ctrl-C and the deadline again.
+const LOOK_MS: u64 = 200
+
+/// `accept-session` and `accept-always` are shorter than on the wire.
+impl Word for t3.native.ApprovalDecision {
+    fn of(text: str) -> t3.native.ApprovalDecision {
+        match text { "accept-session" => .AcceptForSession, "accept-always" => .AcceptAlways, _ => t3.native.ApprovalDecision.of(text) }
+    }
+    fn all() -> Vec<str> { ["accept", "accept-session", "accept-always", "decline", "cancel"] }
+}
+
+@derive(cli.Command)
+priv struct Watch {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(value_name: "SEQUENCE", help: "Go on after this event") after: Option<i64>,
+    @cli.Command(help: "Print each item as one line of JSON") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Approve {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "ID of the approval request (from `t3b watch`)") request: str,
+    @cli.Command(positional: true, default: "accept", help: "What to answer") decision: Pick<t3.native.ApprovalDecision>,
+    @cli.Command(value_name: "TEXT", help: "Text that goes along with the decision") feedback: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Link {
+    @cli.Command(positional: true, help: "T3 address of the other machine (https, LAN address, …)") url: str,
+    @cli.Command(positional: true, help: "Pairing code made there (`t3 auth pairing create`)") pairing_code: str,
+    @cli.Command(default: "approval-required", help: "The most this environment may do there") access: Pick<t3.Access>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Unlink {
+    @cli.Command(positional: true, help: "Environment ID (from `t3b links`)") environment: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+/// Unpushed commits, uncommitted edits and new files go along; ignored files (`.env`) stay. The thread continues there in a
+/// new worktree, and the copy here can only be read. With --wait: exit 0 once departed, 1 if it failed or was cancelled.
+@derive(cli.Command)
+priv struct Move {
+    @cli.Command(positional: true, help: "Thread ID; the thread has to be idle") thread: str,
+    @cli.Command(positional: true, help: "Environment ID or label of the destination; without it, lists the choices") machine: Option<str>,
+    @cli.Command(value_name: "ID", help: "Project there, when the machine asks for one") project: Option<str>,
+    @cli.Command(help: "Follow the move until it departed or failed") wait: bool,
+    @cli.Command(value_name: "SECONDS", help: "Stop waiting after this long (exit 3)") timeout: Option<f64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+pub fn Verb.over_socket(v: Verb, me: t3.NativeCredentials) -> u8 needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { t3.Error, Stop } {
+    let c = t3.native.Client.of(me)?
+    defer c.close()
+    match v {
+        .Watch(a) => watch(mut c, a)?
+        .Approve(a) => approve(mut c, a)?
+        .Links(a) => links(mut c, a.json)?
+        .Link(a) => link(mut c, a)?
+        .Unlink(a) => unlink(mut c, a)?
+        .Move(a) => move_thread(mut c, a)?
+        _ => fail stop("not a command over native RPC")
+    }
+}
+
+priv fn open_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { Stop } {
+    try { std.sys.Signals.open([.Int])? } catch { e => fail stop("cannot wait for signals: ${e.kind.message()}") }
+}
+
+/// Whether someone pressed Ctrl-C.
+priv fn interrupted(w: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } { (std.sys.Signals.try_recv(w) ?? .None).is_some() }
+
+// --- Following a thread -------------------------------------------------------------------------
+
+/// How much of each text is printed, and whose line has ended.
+priv struct Printed { lengths: std.Map<str, u64>, ended: std.Map<str, bool> }
+
+priv fn watch(mut c: t3.native.Client, a: Watch) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Signals } fails { t3.Error, Stop } {
+    let s = c.subscribe_thread(a.thread, after_sequence: a.after)?
+    let signals = open_signals()?
+    defer std.sys.Signals.close(move signals) ?? ()
+    let p = Printed { lengths: std.Map.new(), ended: std.Map.new() }
+    loop {
+        if interrupted(signals) { return OK }
+        match c.next_within(s, LOOK_MS)? {
+            .Silent => continue
+            .Ended => return OK
+            .Item(i) => if a.json { say(std.json.encode(i))? } else { show_item(mut p, i)? }
+        }
+    }
+}
+
+priv fn show_item(mut p: Printed, item: t3.native.ThreadStreamItem) needs { std.sys.Stdio } fails { t3.Error, Stop } {
+    match item {
+        .Snapshot(s) => {
+            say("[snapshot seq=${s.snapshot_sequence}]")?
+            show_waiting(s.projection)?
+        }
+        .Event(e) => {
+            if e.event.turn_item()? is .Some(i) {
+                if i.r#type == "approval_request" {
+                    say("[approval ${i.status}] id=${i.request_id ?? "None"} kind=${i.request_kind ?? "None"} ${i.prompt ?? ""}")?
+                } else if i.text.is_some() {
+                    show_text(mut p, i)?
+                } else { say("[${i.r#type} ${i.status}] ${i.title ?? ""}")? }
+            } else if e.event.run()? is .Some(r) { say("[run ${r.id}] ${r.status}")? }
+        }
+        _ => {}
+    }
+}
+
+/// Prints what is new in a growing text: its role first, and a line break once it is complete.
+priv fn show_text(mut p: Printed, i: t3.native.TurnItem) needs { std.sys.Stdio } fails { Stop } {
+    let text = i.text ?? ""
+    if p.ended.contains(i.id) { return }
+    let known = p.lengths.lookup(i.id)
+    if known.is_none() { put("[${i.r#type.strip_suffix("_message") ?? i.r#type.clone()}] ")? }
+    let from = std.num.min(known ?? 0, text.len())
+    while !text.is_char_boundary(from) { from -= 1 }
+    let fresh: str = text[from..text.len()].clone()
+    p.lengths.insert(i.id.clone(), text.len())
+    if i.streaming != .Some(true) {
+        p.ended.insert(i.id.clone(), true)
+        say(fresh)?
+    } else if fresh != "" { put(fresh)? }
+}
+
+/// Prints the approvals that wait already when the stream starts.
+priv fn show_waiting(projection: std.json.Value) needs { std.sys.Stdio } fails { Stop } {
+    let requests = list_of(projection, "runtimeRequests")
+    let states: std.Map<str, str> = std.Map.new()
+    for r in requests { if word(r, "id") is .Some(id) && word(r, "status") is .Some(s) { states.insert(id, s) } }
+    let printed: Vec<str> = []
+    for i in list_of(projection, "turnItems") {
+        if word(i, "type") != .Some("approval_request") || word(i, "status") != .Some("waiting") { continue }
+        let id = word(i, "requestId")
+        if id is .Some(known) {
+            if states.lookup(known) is .Some(s) && s != "pending" { continue }
+            printed.push(known.clone())
+        }
+        say("[approval waiting] id=${id ?? "None"} kind=${word(i, "requestKind") ?? "None"} ${word(i, "prompt") ?? ""}")?
+    }
+    for r in requests {
+        let kind = word(r, "kind") ?? "None"
+        let .Some(id) = word(r, "id") else { continue }
+        // The other kinds are nothing that `t3b approve` could answer.
+        if word(r, "status") != .Some("pending") || printed.contains(id) || kind == "user_input" || kind == "dynamic_tool_call" || kind == "auth_refresh" { continue }
+        say("[approval waiting] id=$id kind=$kind ")?
+    }
+}
+
+priv fn word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(w) { w.as_str() } else { .None } }
+
+priv fn approve(mut c: t3.native.Client, a: Approve) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error, Stop } {
+    let decision = a.decision.value.as_str()
+    let sequence = c.decide(a.thread, a.request, a.decision.value, a.feedback)?
+    if a.json {
+        let o = std.json.object()
+        o.push("threadId", .Str(a.thread.clone()))
+        o.push("requestId", .Str(a.request.clone()))
+        o.push("decision", .Str(decision))
+        o.push("sequence", std.json.Value.from_i64(sequence))
+        say_json(o.finish())?
+    } else { say("Sent $decision for ${a.request} (seq $sequence).")? }
+    OK
+}
+
+// --- Other machines -----------------------------------------------------------------------------
+
+priv fn links(mut c: t3.native.Client, json: bool) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock } fails { t3.Error, Stop } {
+    let got: Result<Vec<t3.native.PeerLink>, t3.Error> = try c.list_links()
+    match move got {
+        .Ok(all) => {
+            if json { say_json(all)? } else if all.len() == 0 { no_links()? }
+            if !json { for l in all { say("${l.environment_id}\t${l.label}\t${l.status ?? "-"}\t${l.access}\t${std.text.join(l.urls, " ")}")? } }
+        }
+        .Err(e) => {
+            // Without `access:read` only the names can be read.
+            if !(e is .Rpc { message, .. } && message.starts_with("EnvironmentAuthorizationError")) { fail e }
+            let all = c.linked_environments()?
+            if json { say_json(all)? } else if all.len() == 0 { no_links()? }
+            if !json { for l in all { say("${l.environment_id}\t${l.label}")? } }
+        }
+    }
+    OK
+}
+
+priv fn no_links() needs { std.sys.Stdio } fails { Stop } { say("No linked environments (link one with `t3b link <url> <code>`).")? }
+
+priv fn link(mut c: t3.native.Client, a: Link) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock } fails { t3.Error, Stop } {
+    let l = c.link_environment(t3.native.NewLink { url: a.url.clone(), pairing_code: a.pairing_code.clone(), access: a.access.value.clone() })?
+    if a.json { say_json(l)? } else { say("Linked ${l.label} (${l.environment_id}), ${l.access}.")? }
+    OK
+}
+
+priv fn unlink(mut c: t3.native.Client, a: Unlink) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock } fails { t3.Error, Stop } {
+    let r = c.unlink_environment(a.environment)?
+    if a.json { say_json(r)?; return OK }
+    if !r.removed { say("No link to ${a.environment}.")?; return OK }
+    say("Unlinked ${a.environment}.")?
+    if r.ended_there == .Some(false) { std.sys.Stdio.eprintln("warning: the other machine did not end the link's session; revoke it there (Settings -> Sharing & access).") }
+    OK
+}
+
+priv fn describe_option(o: t3.native.HandoffOption) -> str {
+    let line = "${o.environment_id}\t${o.label}"
+    if o.reason is .Some(why) && why != "" { return "$line\tunavailable: $why" }
+    if o.project_selection_required != .Some(true) { return line }
+    let choices: Vec<str> = []
+    if o.project_choices is .Some(all) { for p in all { choices.push("${p.id} (${p.workspace_root})") } }
+    "$line\tneeds --project: ${if choices.len() > 0 { std.text.join(choices, ", ") } else { "a project id on that machine" }}"
+}
+
+/// The option with this environment ID, else the one with this label.
+priv fn pick_option(all: Vec<t3.native.HandoffOption>, machine: str) -> t3.native.HandoffOption fails { Stop } {
+    for o in all { if o.environment_id == machine { return o.clone() } }
+    let wanted = std.text.lower(machine)
+    let found: Vec<t3.native.HandoffOption> = []
+    for o in all { if std.text.lower(o.environment_id) == wanted || std.text.lower(o.label) == wanted { found.push(o.clone()) } }
+    if found.len() > 1 { fail stop("'$machine' names several machines; pass one environment id: ${std.text.join([o.environment_id.clone() for o in found], ", ")}") }
+    if found.len() == 0 {
+        let names = std.text.join(["${o.label} (${o.environment_id})" for o in all], ", ")
+        fail stop("no machine '$machine' for this thread; choices: ${if names != "" { names } else { "none" }}")
+    }
+    found[0].clone()
+}
+
+/// How far a move has come.
+priv struct Following {
+    thread: str
+    environment_id: str
+    label: str
+    quiet: bool
+    handoff: Option<t3.native.ThreadHandoff>
+    /// Whether the shell has shown this very move.
+    seen: bool = false
+    told: str = ""
+    /// What came before the server had answered the request.
+    early: Vec<t3.native.ShellStreamItem> = []
+}
+
+@derive(Copy)
+priv enum Outcome { Started, Done, Cancelled, Removed, Closed, TimedOut, Interrupted }
+
+priv fn Outcome.as_str(o: Outcome) -> str {
+    match o { .Started => "started", .Done => "done", .Cancelled => "cancelled", .Removed => "removed", .Closed => "closed", .TimedOut => "timeout", .Interrupted => "interrupted" }
+}
+
+priv fn is_final(h: t3.native.ThreadHandoff) -> bool { h.state == "departed" || h.state == "failed" }
+
+priv fn Following.tell(f: Following, state: str, label: str) needs { std.sys.Stdio } { if !f.quiet { std.sys.Stdio.eprintln("[$state] $label") } }
+
+/// Takes an item of the shell stream, and says if the move ended with it.
+priv fn Following.take(mut f: Following, item: t3.native.ShellStreamItem) -> Option<Outcome> needs { std.sys.Stdio } {
+    if f.handoff.is_none() { f.early.push(item.clone()) } else if item is .ThreadRemoved(r) && r.thread_id == f.thread { return .Some(.Removed) }
+    let threads: Vec<t3.native.ThreadShell> = match item { .Snapshot(s) => s.snapshot.threads.clone(), .ThreadUpdated(u) => [u.thread.clone()], _ => [] }
+    for t in threads {
+        if t.id != f.thread { continue }
+        let .Some(h) = f.handoff.clone() else {
+            if t.handoff is .Some(u) && u.environment_id == f.environment_id && u.state == "departing" && f.told != "departing" {
+                f.told = "departing"
+                f.tell(u.state, if u.label != "" { u.label } else { f.label })
+            }
+            continue
+        }
+        if t.handoff is .Some(u) && u.handoff_id == h.handoff_id {
+            f.seen = true
+            if u.state != h.state && u.state != f.told {
+                f.told = u.state.clone()
+                f.tell(u.state, u.label)
+            }
+            f.handoff = .Some(u.clone())
+        } else if f.seen { return .Some(.Cancelled) }
+    }
+    if f.handoff is .Some(h) && is_final(h) { .Some(.Done) } else { .None }
+}
+
+/// Starts the move and, with `wait`, follows it. The subscription comes first, as the server may answer the request only
+/// after the thread has left.
+priv fn Following.run(mut f: Following, mut c: t3.native.Client, project_id: Option<str>, wait: bool, timeout_ms: Option<u64>) -> Outcome
+    needs { t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Signals } fails { t3.Error, Stop } {
+    let start = std.sys.Clock.now()
+    let shell: Option<t3.native.Subscription<t3.native.ShellStreamItem>> = if wait { .Some(c.subscribe_shell()?) } else { .None }
+    let request = c.begin_handoff(t3.native.Move { thread_id: f.thread.clone(), environment_id: f.environment_id.clone(), project_id: project_id.clone() })?
+    let signals = open_signals()?
+    defer std.sys.Signals.close(move signals) ?? ()
+    let closed = false
+    loop {
+        if interrupted(signals) { return .Interrupted }
+        if f.handoff.is_none() && c.look(request)? is .Some(h) {
+            f.handoff = .Some(h.clone())
+            if !wait { return .Started }
+            if is_final(h) { return .Done }
+            // What the shell said meanwhile counts now.
+            let early = std.mem.replace(mut f.early, [])
+            for i in early { if f.take(i) is .Some(end) { return end } }
+        }
+        if closed && f.handoff.is_some() { return .Closed }
+        if shell is .Some(s) && !closed {
+            match c.glance(s)? {
+                .Item(i) => { if f.take(i) is .Some(end) { return end }; continue }
+                .Ended => { closed = true; continue }
+                .Silent => {}
+            }
+        }
+        let past = (std.sys.Clock.now() - start) / 1_000_000
+        if timeout_ms is .Some(ms) && past >= ms { return .TimedOut }
+        let _ = c.pump(if timeout_ms is .Some(ms) { std.num.clamp(ms - past, 1, LOOK_MS) } else { LOOK_MS })
+    }
+}
+
+priv fn move_thread(mut c: t3.native.Client, a: Move) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Signals } fails { t3.Error, Stop } {
+    let timeout = millis(a.timeout)?
+    let options = c.handoff_options(a.thread)?
+    let .Some(machine) = a.machine.clone() else {
+        if a.json { say_json(options)?; return OK }
+        if options.len() == 0 { say("No machine can take this thread (no linked environments).")? }
+        for o in options { say(describe_option(o))? }
+        return OK
+    }
+    let to = pick_option(options, machine)?
+    if to.reason is .Some(why) && why != "" { fail stop("${to.label} cannot take the thread: $why") }
+    let project_id = if a.project.is_some() { a.project.clone() } else { to.project_id.clone() }
+    if project_id.is_none() && to.project_selection_required == .Some(true) { fail Stop { message: "${to.label} needs a project", hint: "pass --project: ${describe_option(to)}" } }
+    let f = Following { thread: a.thread.clone(), environment_id: to.environment_id.clone(), label: to.label.clone(), quiet: a.json, handoff: .None }
+    let outcome = f.run(mut c, project_id, a.wait, timeout)?
+    if outcome is .Interrupted {
+        std.sys.Stdio.eprintln("Interrupted; the move continues on the server.")
+        return INTERRUPTED
+    }
+    let .Some(h) = f.handoff.clone() else {
+        if a.json {
+            let o = std.json.object()
+            o.push("environmentId", .Str(to.environment_id.clone()))
+            o.push("label", .Str(to.label.clone()))
+            o.push("outcome", .Str(outcome.as_str()))
+            say_json(o.finish())?
+        } else { std.sys.Stdio.eprintln("Move to ${to.label} timed out.\nThe move continues on the server.") }
+        return TIMED_OUT
+    }
+    if a.json {
+        let o = std.json.object()
+        if (std.json.Value.parse(std.json.encode(h)) ?? .Null) is .Object { keys, values } {
+            for i in 0..keys.len() { if !values[i].is_null() { o.push(keys[i], values[i].clone()) } }
+        }
+        o.push("outcome", .Str(outcome.as_str()))
+        say_json(o.finish())?
+    } else if h.state == "departed" {
+        say("Moved to ${h.label}: thread ${h.thread_id ?? "?"}.")?
+    } else if h.state == "failed" {
+        say("Move to ${h.label} failed: ${h.last_error ?? "?"}")?
+    } else if outcome is .Cancelled || outcome is .Removed {
+        say("Move to ${h.label} ${outcome.as_str()}.")?
+    } else {
+        say("Move to ${h.label} ${h.state} (handoff ${h.handoff_id}).")?
+        if outcome is .TimedOut { std.sys.Stdio.eprintln("The move continues on the server.") }
+    }
+    if h.state == "failed" || outcome is .Cancelled || outcome is .Removed || outcome is .Closed { return FAILED }
+    if outcome is .TimedOut { TIMED_OUT } else { OK }
+}

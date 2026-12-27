@@ -1,0 +1,80 @@
+#:schema https://raw.githubusercontent.com/phil65/repodeck/main/schema/repodeck.schema.json
+schema_version = 1
+
+[[watch]]
+name = "T3 Code MCP tools"
+type = "github-release"
+repo = "pingdotgg/t3code"
+prefix = "v"
+include_prereleases = true
+pin_json = "schema/mcp_tools.json#serverInfo.version"
+url = "https://github.com/pingdotgg/t3code/releases"
+code = ["schema/mcp_tools.json", "tools/generate.py", "schema.blood", "tools.blood", "cli/"]
+playbook = "AGENTS.md#moving-to-a-newer-t3-code"
+
+[[watch]]
+name = "T3 Code native RPC & auth contracts"
+type = "github-commits"
+repo = "pingdotgg/t3code"
+branch = "main"
+paths = [
+  "packages/contracts/src/orchestratorMcp.ts",
+  "packages/contracts/src/orchestrationV2.ts",
+  "packages/contracts/src/orchestrationV2ShellWire.ts",
+  "packages/contracts/src/environment.ts",
+  "packages/contracts/src/environmentHttp.ts",
+  "packages/contracts/src/auth.ts",
+  "packages/contracts/src/peerLink.ts",
+  "packages/contracts/src/rpc.ts",
+  "packages/contracts/src/modelSelection.ts",
+  "apps/server/src/mcp/McpHttpServer.ts",
+  "apps/server/src/peer/PeerMcpClient.ts",
+  "apps/server/src/peer/PeerLinks.ts",
+]
+pin = "e642c1fa8fc2a4ee34376427185afc6b5859538d"
+url = "https://github.com/pingdotgg/t3code/tree/main/packages/contracts/src"
+code = ["schema/native.json", "native.blood", "rpc.blood", "auth.blood", "client.blood"]
+playbook = "AGENTS.md#moving-to-a-newer-t3-code"
+
+[[watch]]
+name = "pyt3client"
+type = "github-commits"
+repo = "phil65/pyt3client"
+branch = "main"
+paths = ["src/pyt3client", "schemas", "scripts/generate_models.py"]
+pin = "c704a0e828d8b3744f1671dcb38dc165e4e27d3d"
+code = ["client.blood", "native.blood", "auth.blood", "credentials.blood", "cli/", "tools/generate.py"]
+notes = "What this is a port of. The file with the sign-ins is shared, so its format has to stay the same."
+
+[[watch]]
+name = "Blood"
+type = "github-release"
+repo = "anomalyco/blood"
+prefix = "v"
+include_prereleases = true
+pin_regex = { file = "workspace.blood", pattern = 'toolchain: "([^"]+)"' }
+code = ["workspace.blood", "package.lock"]
+notes = "No compatibility before 1.0: read the release's UPGRADE.md."
+
+[[tasks]]
+id = "check"
+name = "Every check that needs no server"
+kind = "verify"
+cmd = "tools/check.sh"
+cadence = "14d"
+timeout = 900
+
+[[tasks]]
+id = "sync-t3code"
+name = "Move to the latest T3 Code release"
+kind = "sync"
+watch = "T3 Code MCP tools"
+playbook = "AGENTS.md#moving-to-a-newer-t3-code"
+prompt = "Move t3client-blood to the latest pingdotgg/t3code release following AGENTS.md, run tools/check.sh with $T3 set, and update the Specs table and the pins in .repodeck.toml."
+
+[[tasks]]
+id = "sync-blood"
+name = "Move to the latest Blood release"
+kind = "sync"
+watch = "Blood"
+prompt = "Set the toolchain in workspace.blood and the action in .github/workflows/build.yml to the latest Blood release, apply its UPGRADE.md, run `blood pkg lock` and tools/check.sh."

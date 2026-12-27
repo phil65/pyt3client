@@ -1,0 +1,507 @@
+/// The client of T3 Code's native surface, which its web, desktop and mobile apps use: RPC over a WebSocket. Unlike
+/// `/mcp` it streams what happens in a thread and can answer approvals. It has a sign-in of its own; see
+/// [[t3.sign_in_native]].
+///
+/// ```
+/// let me = t3.sign_in_native("http://127.0.0.1:3773", "PAIRING-TOKEN")?
+/// let client = t3.native.Client.of(me)?
+/// let events = client.subscribe_thread(thread_id)?
+/// while client.next(events)? is .Some(item) { … }
+/// client.close()
+/// ```
+///
+/// One task moves everything: while a call waits for its answer, what comes for the subscriptions is kept, and while
+/// nobody waits for anything, nothing is read and no sign of life sent.
+namespace t3.native
+
+/// How often to send a `Ping`, which keeps quiet connections open through proxies.
+const KEEPALIVE_NS: u64 = 15_000_000_000
+
+/// A connected client. [[Client.close]] ends the connection.
+pub struct Client {
+    pub base_url: str
+    priv socket: u64
+    priv rpc: t3.rpc.Rpc
+    /// When the next `Ping` is due.
+    priv ping_at: u64
+}
+
+/// A stream of `T` that the server sends; see [[Client.next]].
+pub struct Subscription<T> { priv id: u64, priv what: str }
+
+/// A call that waits for its answer; see [[Client.look]].
+pub struct Pending<T> { priv id: u64, priv what: str }
+
+/// What a subscription has.
+@derive(std.Eq)
+pub enum Next<T> {
+    Item(T)
+    /// The server has ended the stream.
+    Ended
+    /// Nothing for now.
+    Silent
+}
+
+/// Where to go on in a stream, instead of starting with a snapshot.
+@derive(std.Eq)
+pub struct Cursor {
+    /// The last sequence seen: a snapshot's `snapshot_sequence` or an event's `sequence`.
+    pub after_sequence: Option<i64> = .None
+    /// The event log it belongs to, from a `synchronized` marker or a shell snapshot. A server that was restored from a
+    /// backup uses sequences again: with the log it answers a cursor that it does not hold with a snapshot, and without it
+    /// later events may be missing. Older servers ignore this.
+    pub event_log_id: Option<str> = .None
+    /// Also sends a `synchronized` item once the stream has caught up.
+    pub completion_marker: bool = false
+}
+
+/// Connects. With `environment_id`, the token goes out only if this environment answers.
+pub fn Client.connect(address: str, token: str, environment_id: Option<str> = .None) -> Client
+    needs { http.Client, t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    if environment_id is .Some(id) { t3.check_environment(address, id)? }
+    let url = t3.websocket_url(address, token)?
+    let socket = t3.Sockets.dial(url)?
+    Client { base_url: t3.origin(address), socket, rpc: t3.rpc.Rpc.new(), ping_at: std.sys.Clock.now() + KEEPALIVE_NS }
+}
+
+pub fn Client.of(c: t3.NativeCredentials) -> Client needs { http.Client, t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    Client.connect(c.base_url, c.access_token, c.environment_id)?
+}
+
+pub fn Client.close(mut c: Client) needs { t3.Sockets } {
+    if !c.rpc.is_closed() { t3.Sockets.hang_up(c.socket) }
+    c.rpc.close("the connection is closed")
+}
+
+// --- Moving messages ----------------------------------------------------------------------------
+
+/// Sends what waits.
+priv fn Client.flush(mut c: Client) needs { t3.Sockets } {
+    let out = std.mem.replace(mut c.rpc.out, [])
+    for text in out {
+        if c.rpc.is_closed() { return }
+        let sent: Result<(), t3.Error> = try t3.Sockets.send(c.socket, text)
+        if sent is .Err(e) { c.broke(e) }
+    }
+}
+
+/// The connection has ended. What came before still gets delivered.
+priv fn Client.broke(mut c: Client, e: t3.Error) needs { t3.Sockets } {
+    t3.Sockets.hang_up(c.socket)
+    c.rpc.close(if e is .Rpc { message, .. } { message } else { e.message() })
+}
+
+/// Takes a message of the server, or waits up to `timeout_ms` for one. Gives `false` if none came. Only for those who
+/// watch several things with [[Client.look]] and [[Client.glance]]; the rest does this itself.
+pub fn Client.pump(mut c: Client, timeout_ms: u64) -> bool needs { t3.Sockets, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + std.num.min(timeout_ms, 3_000_000_000_000) * 1_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= c.ping_at {
+            c.rpc.ping()
+            c.ping_at = now + KEEPALIVE_NS
+        }
+        c.flush()
+        if c.rpc.is_closed() { return true }
+        let until = std.num.min(deadline, c.ping_at)
+        let got: Result<Option<str>, t3.Error> = try t3.Sockets.receive(c.socket, if until > now { (until - now) / 1_000_000 + 1 } else { 1 })
+        match move got {
+            .Ok(.Some(text)) => {
+                c.rpc.receive(text)
+                c.flush()
+                return true
+            }
+            .Ok(.None) => if std.sys.Clock.now() >= deadline { return false }
+            .Err(e) => { c.broke(e); return true }
+        }
+        continue
+    }
+}
+
+priv fn decode<T: std.Json>(what: str, json: str) -> T fails { t3.Error } {
+    try { std.json.decode<T>(json)? } catch { bad => fail .Protocol("$what: unexpected result: ${bad.format()}") }
+}
+
+/// Starts a method by its name, such as one that this version has no function for, without waiting for its answer.
+pub fn Client.begin<T: std.Json>(mut c: Client, method: str, payload: std.json.Value) -> Pending<T> needs { t3.Sockets } fails { t3.Error } {
+    let id = c.rpc.request(method, payload.encode())?
+    c.flush()
+    Pending<T> { id, what: method.clone() }
+}
+
+/// The answer to a call, if it is there. Do not ask again after that.
+pub fn Client.look<T: std.Json>(mut c: Client, p: Pending<T>) -> Option<T> needs { t3.Sockets } fails { t3.Error } {
+    loop {
+        let step = try c.rpc.take(p.id)
+        c.flush()
+        match step? {
+            .Done(json) => return .Some(decode<T>(p.what, json)?)
+            .Nothing => return .None
+            // Not expected for a call.
+            .Item(_) => continue
+        }
+    }
+}
+
+/// Calls a method by its name and waits for the result.
+pub fn Client.call<T: std.Json>(mut c: Client, method: str, payload: std.json.Value) -> T needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let p = c.begin<T>(method, payload)?
+    loop {
+        if c.look(p)? is .Some(v) { return v }
+        let _ = c.pump(60_000)
+        continue
+    }
+}
+
+/// Starts a method that streams.
+pub fn Client.stream<T: std.Json>(mut c: Client, method: str, payload: std.json.Value) -> Subscription<T> needs { t3.Sockets } fails { t3.Error } {
+    let id = c.rpc.request(method, payload.encode())?
+    c.flush()
+    Subscription<T> { id, what: method.clone() }
+}
+
+/// The next item if it is there. The server sends more only when what it sent has been taken.
+pub fn Client.glance<T: std.Json>(mut c: Client, s: Subscription<T>) -> Next<T> needs { t3.Sockets } fails { t3.Error } {
+    let step = try c.rpc.take(s.id)
+    c.flush()
+    match step? {
+        .Item(json) => .Item(decode<T>(s.what, json)?)
+        .Done(_) => .Ended
+        .Nothing => .Silent
+    }
+}
+
+/// The next item, or `.None` once the server has ended the stream.
+pub fn Client.next<T: std.Json>(mut c: Client, s: Subscription<T>) -> Option<T> needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    loop {
+        match c.glance(s)? {
+            .Item(v) => return .Some(v)
+            .Ended => return .None
+            .Silent => {}
+        }
+        let _ = c.pump(60_000)
+        continue
+    }
+}
+
+/// The same, for at most `timeout_ms`.
+pub fn Client.next_within<T: std.Json>(mut c: Client, s: Subscription<T>, timeout_ms: u64) -> Next<T> needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let deadline = std.sys.Clock.now() + std.num.min(timeout_ms, 3_000_000_000_000) * 1_000_000
+    loop {
+        let got = c.glance(s)?
+        if !(got is .Silent) { return got }
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .Silent }
+        let _ = c.pump((deadline - now) / 1_000_000 + 1)
+        continue
+    }
+}
+
+/// Ends a stream before the server does.
+pub fn Client.leave<T>(mut c: Client, s: Subscription<T>) needs { t3.Sockets } {
+    c.rpc.leave(s.id)
+    c.flush()
+}
+
+// --- Streams ------------------------------------------------------------------------------------
+
+priv fn Cursor.write(at: Cursor, mut payload: std.json.ObjectBuilder) {
+    if at.after_sequence is .Some(n) { payload.push("afterSequence", std.json.Value.from_i64(n)) }
+    if at.event_log_id is .Some(id) { payload.push("eventLogId", .Str(id.clone())) }
+    if at.completion_marker { payload.push("requestCompletionMarker", .Bool(true)) }
+}
+
+/// The projects and threads, then what changes about them.
+pub fn Client.subscribe_shell(mut c: Client, cursor: Cursor = Cursor {}) -> Subscription<ShellStreamItem> needs { t3.Sockets } fails { t3.Error } {
+    let payload = std.json.object()
+    cursor.write(mut payload)
+    c.stream<ShellStreamItem>("orchestration.subscribeShell", payload.finish())?
+}
+
+/// A thread as it is, then its events as they happen.
+pub fn Client.subscribe_thread(mut c: Client, thread_id: str, cursor: Cursor = Cursor {}) -> Subscription<ThreadStreamItem> needs { t3.Sockets } fails { t3.Error } {
+    let payload = std.json.object()
+    payload.push("threadId", .Str(thread_id.clone()))
+    cursor.write(mut payload)
+    c.stream<ThreadStreamItem>("orchestration.subscribeThread", payload.finish())?
+}
+
+priv fn DomainEvent.read<T: std.Json>(e: DomainEvent) -> T fails { t3.Error } { decode<T>(e.type, e.payload.encode())? }
+
+/// The item of a `turn-item.updated` event.
+pub fn DomainEvent.turn_item(e: DomainEvent) -> Option<TurnItem> fails { t3.Error } {
+    if e.type == "turn-item.updated" { .Some(e.read<TurnItem>()?) } else { .None }
+}
+
+/// The run of a `run.created` or `run.updated` event.
+pub fn DomainEvent.run(e: DomainEvent) -> Option<Run> fails { t3.Error } {
+    if e.type == "run.created" || e.type == "run.updated" { .Some(e.read<Run>()?) } else { .None }
+}
+
+/// The request of a `runtime-request.updated` event.
+pub fn DomainEvent.runtime_request(e: DomainEvent) -> Option<RuntimeRequest> fails { t3.Error } {
+    if e.type == "runtime-request.updated" { .Some(e.read<RuntimeRequest>()?) } else { .None }
+}
+
+// --- Commands -----------------------------------------------------------------------------------
+
+/// The server's settings, providers, models and abilities (`server.getConfig`).
+pub fn Client.server_config(mut c: Client) -> std.json.Value needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    c.call<std.json.Value>("server.getConfig", std.json.object().finish())?
+}
+
+@derive(std.Json, Copy)
+priv struct Dispatched { sequence: i64 }
+
+/// Runs an `OrchestrationV2Command` (upstream's packages/contracts/src/orchestrationV2.ts), an object such as
+/// `{"type": "thread.stop", "threadId": …}`, and gives the sequence of its event. Adds a `commandId` if there is none.
+pub fn Client.dispatch(mut c: Client, command: std.json.Value) -> i64 needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let whole = std.json.object()
+    if command.get_view("commandId").is_none() { whole.push("commandId", .Str(t3.uuid()?)) }
+    if command is .Object { keys, values } {
+        for i in 0..keys.len() { whole.push(keys[i], values[i].clone()) }
+    }
+    c.call<Dispatched>("orchestration.dispatchCommand", whole.finish())?.sequence
+}
+
+priv fn command(kind: str, thread_id: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("type", .Str(kind.clone()))
+    out.push("threadId", .Str(thread_id.clone()))
+    out
+}
+
+priv fn text(mut out: std.json.ObjectBuilder, key: str, value: Option<str>) { if value is .Some(v) { out.push(key, .Str(v.clone())) } }
+
+/// A value of one of the generated types.
+priv fn json<T: std.Json>(v: T) -> std.json.Value { std.json.Value.parse(std.json.encode(v)) ?? .Null }
+
+pub struct MessageOptions {
+    /// `{"type": "start_immediately"}` unless this says otherwise.
+    pub dispatch_mode: Option<std.json.Value> = .None
+    pub model_selection: Option<t3.ModelSelection> = .None
+    pub created_by: t3.Actor = .User
+    pub creation_source: t3.CreationSource = .Web
+}
+
+/// Sends a message to a thread (`message.dispatch`).
+pub fn Client.send_message(mut c: Client, thread_id: str, message: str, options: MessageOptions = MessageOptions {}) -> i64
+    needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let m = command("message.dispatch", thread_id)
+    m.push("messageId", .Str(t3.uuid()?))
+    m.push("text", .Str(message.clone()))
+    m.push("attachments", std.json.Value.parse("[]") ?? .Null)
+    let mode: std.json.Value = if options.dispatch_mode is .Some(own) { own.clone() } else { std.json.Value.parse("{\"type\":\"start_immediately\"}") ?? .Null }
+    m.push("dispatchMode", mode)
+    m.push("createdBy", .Str(options.created_by.as_str()))
+    m.push("creationSource", .Str(options.creation_source.as_str()))
+    if options.model_selection is .Some(s) { m.push("modelSelection", json(s)) }
+    c.dispatch(m.finish())?
+}
+
+/// Stops the run of a thread (`thread.stop`).
+pub fn Client.stop_thread(mut c: Client, thread_id: str, reason: Option<str> = .None) -> i64 needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let m = command("thread.stop", thread_id)
+    text(mut m, "reason", reason)
+    c.dispatch(m.finish())?
+}
+
+/// Notes that the user has looked at a thread (`thread.visit`).
+pub fn Client.visit_thread(mut c: Client, thread_id: str, opened: bool = true) -> i64 needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let m = command("thread.visit", thread_id)
+    m.push("visitedAt", .Str(std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000 * 1_000_000 })))
+    m.push("opened", .Bool(opened))
+    c.dispatch(m.finish())?
+}
+
+pub struct NewThread {
+    pub project_id: str
+    pub title: str
+    pub model_selection: t3.ModelSelection
+    pub runtime_mode: t3.RuntimeMode = .ApprovalRequired
+    pub interaction_mode: t3.InteractionMode = .Default
+    /// A new ID if this is `.None`.
+    pub thread_id: Option<str> = .None
+    pub branch: Option<str> = .None
+    pub worktree_path: Option<str> = .None
+    pub tool_overrides: Option<std.json.Value> = .None
+    /// Has no effect while the server's Thread groups beta is off.
+    pub group: Option<ThreadGroup> = .None
+    pub created_by: t3.Actor = .User
+    pub creation_source: t3.CreationSource = .Web
+}
+
+/// Creates a thread (`thread.create`), and gives its ID and the event's sequence.
+pub fn Client.create_thread(mut c: Client, new: NewThread) -> (str, i64) needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let id: str = if new.thread_id is .Some(own) { own.clone() } else { t3.uuid()? }
+    let m = command("thread.create", id)
+    m.push("projectId", .Str(new.project_id.clone()))
+    m.push("title", .Str(new.title.clone()))
+    m.push("modelSelection", json(new.model_selection))
+    m.push("runtimeMode", .Str(new.runtime_mode.as_str()))
+    m.push("interactionMode", .Str(new.interaction_mode.as_str()))
+    m.push("branch", json(new.branch))
+    m.push("worktreePath", json(new.worktree_path))
+    m.push("createdBy", .Str(new.created_by.as_str()))
+    m.push("creationSource", .Str(new.creation_source.as_str()))
+    if new.tool_overrides is .Some(v) { m.push("toolOverrides", v) }
+    if new.group is .Some(g) { m.push("group", json(g)) }
+    let sequence = c.dispatch(m.finish())?
+    (id, sequence)
+}
+
+/// Puts a thread into a group, or takes it out of its group with `.None` (`thread.group.set`). Threads with the same group
+/// ID are one group, across projects and machines. Refused while the server's Thread groups beta is off.
+///
+/// With `expected`, refuses if the thread is not in this group now (`.Clear`: in none), so as not to undo what someone
+/// else has just changed.
+pub fn Client.set_thread_group(mut c: Client, thread_id: str, group: Option<ThreadGroup>, expected: std.FieldPatch<ThreadGroup> = .Unchanged) -> i64
+    needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let m = command("thread.group.set", thread_id)
+    m.push("group", json(group))
+    match expected {
+        .Set(g) => m.push("expectedGroup", json(g))
+        .Clear => m.push("expectedGroup", .Null)
+        .Unchanged => {}
+    }
+    c.dispatch(m.finish())?
+}
+
+/// Answers an approval that a thread waits for. `request_id` is that of its `approval_request` item. `feedback` goes along
+/// where the provider takes it.
+pub fn Client.decide(mut c: Client, thread_id: str, request_id: str, decision: t3.native.ApprovalDecision, feedback: Option<str> = .None) -> i64
+    needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let m = command("runtime-request.respond", thread_id)
+    m.push("requestId", .Str(request_id.clone()))
+    m.push("decision", .Str(decision.as_str()))
+    text(mut m, "feedback", feedback)
+    c.dispatch(m.finish())?
+}
+
+/// Answers a question that a thread waits for. `answers` maps the ID of each question to the answer.
+pub fn Client.answer(mut c: Client, thread_id: str, request_id: str, answers: std.json.Value) -> i64
+    needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let m = command("runtime-request.respond", thread_id)
+    m.push("requestId", .Str(request_id.clone()))
+    m.push("answers", answers)
+    c.dispatch(m.finish())?
+}
+
+// --- Other machines -----------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct Links { links: Vec<PeerLink> }
+@derive(std.Json)
+priv struct Names { links: Vec<LinkedEnvironment> }
+@derive(std.Json)
+priv struct Options { options: Vec<HandoffOption> }
+
+/// The linked environments' IDs and names (`peerLinks.names`). Needs only the right to read threads.
+pub fn Client.linked_environments(mut c: Client) -> Vec<LinkedEnvironment> needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    c.call<Names>("peerLinks.names", std.json.object().finish())?.links
+}
+
+/// The links with addresses, access and health (`peerLinks.list`). Needs `access:read`.
+pub fn Client.list_links(mut c: Client) -> Vec<PeerLink> needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    c.call<Links>("peerLinks.list", std.json.object().finish())?.links
+}
+
+pub struct NewLink {
+    /// Where the peer answers: an https, Tailscale or loopback address, or plain http at a private IPv4 address (not a host
+    /// name). Over plain http the code and the link's token go out unencrypted.
+    pub url: str
+    /// A pairing code from the peer; it works once.
+    pub pairing_code: str
+    /// The most the link may do there.
+    pub access: t3.Access = .ApprovalRequired
+    /// More addresses of the same peer. If any of all is encrypted, T3 Code leaves out the plain ones (0.1.19-nightly or
+    /// later; do not mix them for an older one).
+    pub alternate_urls: Vec<str> = []
+    /// Skips addresses that answer as another environment.
+    pub expected_environment_id: Option<str> = .None
+    /// What to call the peer while it cannot be reached.
+    pub expected_label: Option<str> = .None
+}
+
+/// Links this environment to another machine, so that threads can move and run there (`peerLinks.link`). Refused with a
+/// `PeerLinkError` (`unreachable`, `pairing_rejected`, `self`, …), or while a managed policy turns links off (before
+/// T3 Code 0.1.16-nightly.6030: unless the Linked environments beta is on).
+pub fn Client.link_environment(mut c: Client, new: NewLink) -> PeerLink needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let m = std.json.object()
+    m.push("url", .Str(new.url.clone()))
+    m.push("pairingCode", .Str(new.pairing_code.clone()))
+    m.push("access", .Str(new.access.as_str()))
+    if new.alternate_urls.len() > 0 { m.push("alternateUrls", json(new.alternate_urls)) }
+    text(mut m, "expectedEnvironmentId", new.expected_environment_id)
+    text(mut m, "expectedLabel", new.expected_label)
+    c.call<PeerLink>("peerLinks.link", m.finish())?
+}
+
+/// Removes the link to an environment (`peerLinks.unlink`).
+pub fn Client.unlink_environment(mut c: Client, environment_id: str) -> PeerLinkRemoved needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let m = std.json.object()
+    m.push("environmentId", .Str(environment_id.clone()))
+    c.call<PeerLinkRemoved>("peerLinks.unlink", m.finish())?
+}
+
+/// The machines that a thread can move to (`threadHandoff.options`). One with a `reason` cannot take it now.
+pub fn Client.handoff_options(mut c: Client, thread_id: str) -> Vec<HandoffOption> needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    c.call<Options>("threadHandoff.options", handoff(thread_id).finish())?.options
+}
+
+priv fn handoff(thread_id: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("threadId", .Str(thread_id.clone()))
+    out
+}
+
+pub struct Move {
+    /// The thread; it has to be idle.
+    pub thread_id: str
+    /// Where to, from [[Client.handoff_options]].
+    pub environment_id: str
+    /// The project there, when the option needs one.
+    pub project_id: Option<str> = .None
+    /// The agent's `handoff_request` item that this accepts, if any.
+    pub turn_item_id: Option<str> = .None
+}
+
+/// Moves a thread with its conversation and code to a linked machine (`threadHandoff.start`). Commits that are not pushed,
+/// uncommitted edits and new files go along as a git bundle; ignored files such as `.env` stay, and more than 50 MB is
+/// refused. The thread goes on there in a new worktree, and the copy here can only be read from then on. Follow `state` in
+/// the shell stream ([[ThreadShell]]) until it is `departed` or `failed`.
+pub fn Client.start_handoff(mut c: Client, m: Move) -> ThreadHandoff needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let p = c.begin_handoff(m)?
+    loop {
+        if c.look(p)? is .Some(h) { return h }
+        let _ = c.pump(60_000)
+        continue
+    }
+}
+
+/// The same without waiting for the answer, which may come only after the move.
+pub fn Client.begin_handoff(mut c: Client, m: Move) -> Pending<ThreadHandoff> needs { t3.Sockets } fails { t3.Error } {
+    let payload = handoff(m.thread_id)
+    payload.push("environmentId", .Str(m.environment_id.clone()))
+    text(mut payload, "projectId", m.project_id)
+    text(mut payload, "turnItemId", m.turn_item_id)
+    c.begin<ThreadHandoff>("threadHandoff.start", payload.finish())?
+}
+
+/// Which move to end: that of the `handoff_request` item `turn_item_id`, which declines it, or only the move `handoff_id`,
+/// so that a late cancel cannot end a newer one (servers before 0.1.16-nightly.6030 ignore that).
+pub struct Cancel { pub turn_item_id: Option<str> = .None, pub handoff_id: Option<str> = .None }
+
+/// Cancels a move that still waits for its turn, or clears a failed one (`threadHandoff.cancel`).
+pub fn Client.cancel_handoff(mut c: Client, thread_id: str, which: Cancel = Cancel {}) needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let payload = handoff(thread_id)
+    text(mut payload, "turnItemId", which.turn_item_id)
+    text(mut payload, "handoffId", which.handoff_id)
+    let _ = c.call<std.json.Value>("threadHandoff.cancel", payload.finish())?
+}
+
+/// Makes a thread that came here over a limited link an ordinary one (`threadHandoff.adopt`). Call it where the thread is
+/// now.
+pub fn Client.adopt_handoff(mut c: Client, thread_id: str) needs { t3.Sockets, std.sys.Clock } fails { t3.Error } {
+    let _ = c.call<std.json.Value>("threadHandoff.adopt", handoff(thread_id).finish())?
+}

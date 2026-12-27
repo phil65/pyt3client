@@ -1,0 +1,15 @@
+namespace t3
+
+/// A call of a tool, made by the functions in `tools.blood`; see [[Client.call]].
+pub struct Call<R> {
+    /// The tool's name, such as `t3_thread_launch`.
+    pub tool: str
+    /// Its arguments, as a JSON object.
+    pub arguments: str
+    /// Whether a read-only sign-in may call it.
+    pub read_only: bool
+}
+
+/// A tool there is a call for.
+@derive(std.Eq)
+pub struct KnownTool { pub name: str, pub read_only: bool }

@@ -1,0 +1,179 @@
+/// Effect RPC, the protocol of T3 Code's native clients, without I/O: what to send, and what came for which request.
+///
+/// Every message is a JSON object with a `_tag` (upstream's vendored `.repos/effect/packages/effect/src/rpc/RpcMessage.ts`):
+///
+/// - The client sends `Request {id, tag, payload, headers}`, `Ack {requestId}` for each chunk of a stream (the server
+///   sends the next one only then), `Interrupt {requestId, interruptors}` to end a request early, and `Ping`.
+/// - The server sends `Chunk {requestId, values}`, `Exit {requestId, exit}`, where `exit` is `{_tag: "Success", value}`
+///   or `{_tag: "Failure", cause: […]}`, `Defect {defect}` and `ClientProtocolError {error}`, which end everything, and
+///   `Pong`.
+///
+/// The methods and what they take are in packages/contracts/src/rpc.ts and orchestrationV2.ts
+/// (`ORCHESTRATION_V2_WS_METHODS`).
+namespace t3.rpc
+
+/// The requests of one connection.
+pub struct Rpc {
+    /// What has to go out, in order. Who sends it empties this.
+    pub out: Vec<str>
+    priv next: u64
+    priv open: std.Map<u64, Open>
+    /// Why there is no connection any more.
+    priv closed: Option<t3.Error>
+}
+
+priv struct Open {
+    tag: str
+    /// Chunks that nobody has taken yet; the values of each, as JSON, the last one first.
+    chunks: std.VecDeque<Vec<str>>
+    taking: Vec<str>
+    end: Option<End>
+}
+
+@derive(std.Eq)
+priv enum End {
+    Success(str)
+    Failure(t3.Error)
+    /// The server goes on with it, so it has to hear that nobody listens.
+    Unreadable(t3.Error)
+}
+
+/// What there is for a request.
+@derive(std.Eq)
+pub enum Step {
+    /// An item of a stream, as JSON.
+    Item(str)
+    /// It ended with this result, as JSON.
+    Done(str)
+    /// Nothing yet.
+    Nothing
+}
+
+pub fn Rpc.new() -> Rpc { Rpc { out: [], next: 1, open: std.Map.new<u64, Open>(), closed: .None } }
+
+priv fn gone(why: str) -> t3.Error { .Rpc { tag: "socket", message: why.clone(), cause: .None } }
+
+/// Starts a request with a JSON object as payload, and gives its ID.
+pub fn Rpc.request(mut r: Rpc, tag: str, payload: str) -> u64 fails { t3.Error } {
+    if r.closed is .Some(e) { fail e.clone() }
+    let id = r.next
+    r.next += 1
+    r.open.insert(id, Open { tag: tag.clone(), chunks: std.VecDeque.new<Vec<str>>(), taking: [], end: .None })
+    r.out.push("{\"_tag\":\"Request\",\"id\":\"$id\",\"tag\":${std.json.encode(tag)},\"payload\":$payload,\"headers\":[]}")
+    id
+}
+
+pub fn Rpc.ping(mut r: Rpc) { r.out.push("{\"_tag\":\"Ping\"}") }
+
+/// The connection has ended: every request fails, once its items are taken.
+pub fn Rpc.close(mut r: Rpc, why: str) { r.end(gone(why)) }
+
+priv fn Rpc.end(mut r: Rpc, e: t3.Error) { if r.closed.is_none() { r.closed = .Some(e.clone()) } }
+
+pub fn Rpc.is_closed(r: Rpc) -> bool { r.closed.is_some() }
+
+/// The next thing for a request. After its end the request is forgotten.
+pub fn Rpc.take(mut r: Rpc, id: u64) -> Step fails { t3.Error } {
+    let over = r.closed.clone()
+    let step: Step = .Nothing
+    let acks: u64 = 0
+    let end: Option<End> = .None
+    if r.open.get_view(id).is_none() { fail over ?? gone("there is no request $id") }
+    let _ = r.open.modify(id) { mut o =>
+        while o.taking.len() == 0 && o.chunks.len() > 0 {
+            o.taking = o.chunks.pop_front() ?? []
+            acks += 1
+        }
+        if (try o.taking.pop()).ok() is .Some(v) { step = .Item(v.clone()) } else { end = o.end.clone() }
+    }
+    if over.is_none() { for _ in 0..acks { r.out.push("{\"_tag\":\"Ack\",\"requestId\":\"$id\"}") } }
+    if step is .Item(_) { return step }
+    if end is .Some(e) {
+        if e is .Unreadable(_) { r.leave(id) }
+        let _ = r.open.remove(id)
+        match e {
+            .Success(v) => return .Done(v.clone())
+            .Failure(why) | .Unreadable(why) => fail why.clone()
+        }
+    }
+    if over is .Some(why) {
+        let _ = r.open.remove(id)
+        fail why.clone()
+    }
+    .Nothing
+}
+
+/// Ends a request early, on the server too.
+pub fn Rpc.leave(mut r: Rpc, id: u64) {
+    let was = r.open.remove(id)
+    if was is .Some(o) && r.closed.is_none() && !(o.end is .Some(.Success(_) | .Failure(_))) {
+        r.out.push("{\"_tag\":\"Interrupt\",\"requestId\":\"$id\",\"interruptors\":[]}")
+    }
+}
+
+/// Takes one message of the server.
+pub fn Rpc.receive(mut r: Rpc, text: str) {
+    let clean = t3.wire.scrub(text)
+    // What is no JSON belongs to nobody.
+    let whole: Option<std.json.Value> = (try std.json.Value.parse_bytes(clean)).ok()
+    let .Some(frame) = whole else { return }
+    let tag = word(frame, "_tag") ?? ""
+    let id: Option<u64> = match frame.get_view("requestId") {
+        .Some(v) => if v.as_str() is .Some(s) { (try std.num.parse_u64(s)).ok() } else { v.as_u64() }
+        .None => .None
+    }
+    match tag {
+        "Ping" => r.out.push("{\"_tag\":\"Pong\"}"),
+        "Pong" => {}
+        "Defect" => r.end(gone("server defect: ${brief(frame.get_view("defect"))}")),
+        "ClientProtocolError" => r.end(gone("protocol error: ${brief(frame.get_view("error"))}")),
+        _ => {
+            // Kinds of messages that this version does not know matter only if they answer something.
+            let .Some(id) = id else { return }
+            let _ = r.open.modify(id) { mut o =>
+                let end: Option<End> = if tag == "Exit" { ending(o.tag, frame.get_view("exit")) } else { .None }
+                if tag == "Chunk" && frame.get_view("values") is .Some(.List { items }) {
+                    let values: Vec<str> = []
+                    let n = items.len()
+                    for i in 0..n { values.push(items[n - 1 - i].encode()) }
+                    o.chunks.push_back(move values)
+                } else if o.end.is_none() {
+                    o.end = .Some(end ?? .Unreadable(gone("unreadable RPC frame: its `_tag` is ${std.json.encode(tag)}")))
+                }
+            }
+        }
+    }
+}
+
+/// How a request ended, or `.None` if that is not readable.
+priv fn ending(tag: str, exit: Option<view std.json.Value>) -> Option<End> {
+    let .Some(e) = exit else { return .None }
+    match word(e, "_tag") ?? "" {
+        "Success" => .Some(.Success(if e.get_view("value") is .Some(v) { v.encode() } else { "null" })),
+        "Failure" => .Some(.Failure(.Rpc { tag: tag.clone(), message: why(e.get_view("cause")), cause: .Some(e.encode()) })),
+        _ => .None,
+    }
+}
+
+/// What a person can make of a failure: the message of the typed error, if there is one.
+priv fn why(cause: Option<view std.json.Value>) -> str {
+    if cause is .Some(.List { items }) {
+        for c in items.view_of() {
+            match word(c, "_tag") ?? "" {
+                "Fail" => {
+                    let .Some(e) = c.get_view("error") else { return "failed" }
+                    let .Some(message) = word(e, "message") else { return brief(.Some(e)) }
+                    return if word(e, "_tag") is .Some(kind) { "$kind: $message" } else { message }
+                }
+                "Die" => return "defect: ${brief(c.get_view("defect"))}",
+                "Interrupt" => return "interrupted",
+                _ => {}
+            }
+        }
+    }
+    "failed"
+}
+
+priv fn word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(w) { w.as_str() } else { .None } }
+
+priv fn brief(v: Option<view std.json.Value>) -> str { t3.cut(if v is .Some(x) { x.encode() } else { "null" }, 500) }

@@ -1,0 +1,285 @@
+/// The native client, against [[Fake]].
+namespace t3.testing
+
+const SNAPSHOT: str = "{\"kind\":\"snapshot\",\"snapshotSequence\":7,\"projection\":{\"thread\":{\"id\":\"t1\"}}}"
+const ITEM: str = "{\"kind\":\"event\",\"sequence\":8,\"event\":{\"type\":\"turn-item.updated\",\"threadId\":\"t1\",\"payload\":{\"id\":\"turn-item:a\",\"threadId\":\"t1\",\"runId\":\"r1\",\"type\":\"assistant_message\",\"status\":\"running\",\"text\":\"Hel\",\"streaming\":true,\"ordinal\":3}}}"
+const EXIT: str = "{\"_tag\":\"Exit\",\"requestId\":\"#\",\"exit\":{\"_tag\":\"Success\"}}"
+const THREAD: str = "orchestration.subscribeThread"
+const SHELL: str = "orchestration.subscribeShell"
+const DISPATCH: str = "orchestration.dispatchCommand"
+
+priv fn connect() -> t3.native.Client needs { http.Client, t3.Sockets, std.sys.Clock } fails { t3.Error } { t3.native.Client.connect(URL, "bearer-1")? }
+
+priv fn value(json: str) -> std.json.Value { std.json.Value.parse(json) ?? .Null }
+
+/// What the client sent of one kind.
+priv fn sent(tag: str) -> Vec<str> needs { Control } { [s.clone() for s in Control.world().sent if s.contains("\"_tag\":\"$tag\"")] }
+
+test "a stream acks each chunk and gives its items" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[$SNAPSHOT]"), "<ack>", chunk("[$ITEM,{\"kind\":\"x\"}]"), "<ack>", EXIT])
+        let c = connect()?
+        let s = c.stream<std.json.Value>(THREAD, value("{\"threadId\":\"t1\"}"))?
+        let got: Vec<str> = []
+        while c.next(s)? is .Some(v) { got.push(v.encode()) }
+        assert got == [SNAPSHOT.clone(), ITEM.clone(), "{\"kind\":\"x\"}"]
+        assert requests() == ["$THREAD {\"threadId\":\"t1\"}"]
+        assert sent("Ack") == ["{\"_tag\":\"Ack\",\"requestId\":\"1\"}", "{\"_tag\":\"Ack\",\"requestId\":\"1\"}"]
+        assert sent("Interrupt").len() == 0
+        assert Control.world().sockets == ["ws://t3.test/ws?orchestrationProtocol=2&wsTicket=t%2F1%2B"]
+        c.close()
+        assert Control.world().gone
+    }
+}
+
+test "a chunk is only acked when someone takes it" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[$SNAPSHOT]")])
+        script("server.getConfig", success("{\"a\":1}"))
+        let c = connect()?
+        let s = c.subscribe_thread("t1")?
+        assert c.server_config()?.encode() == "{\"a\":1}"
+        assert sent("Ack").len() == 0
+        assert c.next(s)? is .Some(.Snapshot(x)) && x.snapshot_sequence == 7
+        assert sent("Ack").len() == 1
+    }
+}
+
+test "a call gives its value or fails with the server's reason" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Fake } {
+        script("good", success("{\"sequence\":5}"))
+        script("bad", failure("{\"_tag\":\"OrchestrationV2DispatchCommandError\",\"message\":\"thread is busy\"}"))
+        script("odd", failure("{\"code\":7}"))
+        script("crash", ["{\"_tag\":\"Exit\",\"requestId\":\"#\",\"exit\":{\"_tag\":\"Failure\",\"cause\":[{\"_tag\":\"Die\",\"defect\":\"boom\"}]}}"])
+        let c = connect()?
+        let none = value("{}")
+        assert c.call<std.json.Value>("good", none)?.encode() == "{\"sequence\":5}"
+        assert (try c.call<std.json.Value>("bad", none)) is .Err(e) && e.message() == "bad: OrchestrationV2DispatchCommandError: thread is busy" && e is .Rpc { cause: .Some(why), .. } && why.contains("\"Fail\"")
+        assert (try c.call<std.json.Value>("odd", none)) is .Err(e) && e.message() == "odd: {\"code\":7}"
+        assert (try c.call<std.json.Value>("crash", none)) is .Err(e) && e.message() == "crash: defect: \"boom\""
+    }
+}
+
+test "leaving a stream interrupts it on the server" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[$SNAPSHOT]")])
+        let c = connect()?
+        let s = c.subscribe_thread("t1")?
+        let _ = c.next(s)?
+        c.leave(s)
+        assert sent("Interrupt") == ["{\"_tag\":\"Interrupt\",\"requestId\":\"1\",\"interruptors\":[]}"]
+        assert (try c.next(s)) is .Err(.Rpc)
+    }
+}
+
+test "a ping is answered, and a closed socket fails what is open" {
+    provide { std.sys.Clock.Test, Fake } {
+        script("slow", ["{\"_tag\":\"Ping\"}", "<close>"])
+        let c = connect()?
+        assert (try c.call<std.json.Value>("slow", value("{}"))) is .Err(.Rpc { message, .. }) && message.contains("closed")
+        assert sent("Pong").len() == 1
+        // Later ones fail at once.
+        assert (try c.call<std.json.Value>("slow", value("{}"))) is .Err(.Rpc)
+        assert requests().len() == 1
+    }
+}
+
+test "what came before the socket closed is still there" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[$SNAPSHOT]"), chunk("[$ITEM]"), "<close>"])
+        let c = connect()?
+        let s = c.subscribe_thread("t1")?
+        // All of it arrives before the first item is taken.
+        while c.pump(1) && Control.world().open {}
+        assert c.next(s)? is .Some(.Snapshot(_)) && c.next(s)? is .Some(.Event(_))
+        assert (try c.next(s)) is .Err(.Rpc { message, .. }) && message.contains("closed")
+    }
+}
+
+test "a server that fails ends everything" {
+    provide { std.sys.Clock.Test, Fake } {
+        script("a", ["{\"_tag\":\"Defect\",\"defect\":{\"x\":1}}"])
+        script("b", ["{\"_tag\":\"ClientProtocolError\",\"error\":\"no\"}"])
+        let c = connect()?
+        assert (try c.call<std.json.Value>("a", value("{}"))) is .Err(e) && e.message() == "socket: server defect: {\"x\":1}"
+        let d = connect()?
+        assert (try d.call<std.json.Value>("b", value("{}"))) is .Err(e) && e.message() == "socket: protocol error: \"no\""
+    }
+}
+
+test "quiet connections get pings" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[$SNAPSHOT]")])
+        let c = connect()?
+        let s = c.subscribe_thread("t1")?
+        let _ = c.next(s)?
+        assert c.next_within(s, 46_000)? is .Silent
+        assert sent("Ping").len() == 3
+    }
+}
+
+test "following a thread and answering an approval" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Fake } {
+        script(THREAD, [chunk("[$SNAPSHOT,$ITEM]")])
+        script(DISPATCH, success("{\"sequence\":9}"))
+        let c = connect()?
+        let s = c.subscribe_thread("t1")?
+        assert c.next(s)? is .Some(.Snapshot(x)) && x.snapshot_sequence == 7
+        assert c.next(s)? is .Some(.Event(e)) && e.event.turn_item()? is .Some(i) && i.id == "turn-item:a" && i.text == .Some("Hel") && i.streaming == .Some(true) && i.extra.len() == 1 && i.extra[0].0 == "ordinal"
+        assert c.decide("t1", "req-1", .Accept)? == 9
+        assert requests()[1] == "$DISPATCH {\"type\":\"runtime-request.respond\",\"threadId\":\"t1\",\"requestId\":\"req-1\",\"decision\":\"accept\"}"
+        let all = sent("Request")
+        assert all[1].contains("\"commandId\":\"")
+        let _ = c.answer("t1", "req-2", value("{\"q\":[\"a\",\"b\"]}"))?
+        assert requests()[2].ends_with("\"answers\":{\"q\":[\"a\",\"b\"]}}")
+    }
+}
+
+test "resuming names the event log and asks for the marker" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[{\"kind\":\"synchronized\",\"eventLogId\":\"log-2\"}]")])
+        script(SHELL, [chunk("[{\"kind\":\"snapshot\",\"snapshot\":{\"snapshotSequence\":8,\"eventLogId\":\"log-2\",\"projects\":[]}},{\"kind\":\"synchronized\",\"throughSequence\":8}]")])
+        let c = connect()?
+        let thread = c.subscribe_thread("t1", after_sequence: .Some(7), event_log_id: .Some("log-1"), completion_marker: true)?
+        assert c.next(thread)? is .Some(.Synchronized(m)) && m.event_log_id == .Some("log-2")
+        let shell = c.subscribe_shell(event_log_id: .Some("log-2"), completion_marker: true)?
+        assert c.next(shell)? is .Some(.Snapshot(x)) && x.snapshot.event_log_id == .Some("log-2")
+        assert c.next(shell)? is .Some(.Synchronized(m)) && m.through_sequence == .Some(8) && m.event_log_id.is_none()
+        assert requests() == [
+            "$THREAD {\"threadId\":\"t1\",\"afterSequence\":7,\"eventLogId\":\"log-1\",\"requestCompletionMarker\":true}",
+            "$SHELL {\"eventLogId\":\"log-2\",\"requestCompletionMarker\":true}",
+        ]
+    }
+}
+
+priv fn shell(json: str) -> t3.native.ShellStreamItem fails { std.json.Bad } { std.json.decode<t3.native.ShellStreamItem>(json)? }
+
+test "deleted threads and archived ones" {
+    let removed = "\"kind\":\"thread.removed\",\"sequence\":3,\"location\":\"active\",\"threadId\":\"t1\""
+    assert shell("{$removed}")? is .ThreadRemoved(r) && r.deleted.is_none()
+    assert shell("{$removed,\"deleted\":true}")? is .ThreadRemoved(r) && r.deleted == .Some(true)
+    let u = shell("{\"kind\":\"thread.updated\",\"sequence\":4,\"location\":\"active\",\"thread\":{\"id\":\"t1\",\"projectId\":\"p1\",\"title\":\"x\",\"latestRunPermissionDenied\":true,\"latestRunQuiet\":true,\"lastResultAt\":\"2026-12-27T00:00:00.000Z\"}}")?
+    assert u is .ThreadUpdated(t) && t.thread.latest_run_permission_denied == .Some(true) && t.thread.latest_run_quiet == .Some(true) && t.thread.last_result_at == .Some("2026-12-27T00:00:00.000Z")
+}
+
+test "kinds of items that this version does not know are kept" {
+    let i = std.json.decode<t3.native.ThreadStreamItem>("{\"kind\":\"bounded-snapshot\",\"x\":1}")?
+    assert i is .Other(v) && v.encode() == "{\"kind\":\"bounded-snapshot\",\"x\":1}"
+    assert shell("{\"kind\":\"future-shell-event\",\"y\":2}")? is .Other(_)
+    // Those it knows have to be right.
+    assert (try std.json.decode<t3.native.ThreadStreamItem>("{\"kind\":\"snapshot\"}")).is_err()
+    assert (try shell("{\"kind\":\"thread.updated\"}")).is_err()
+}
+
+test "values that this version does not know" {
+    let e = std.json.decode<t3.native.ThreadEvent>("{\"kind\":\"event\",\"sequence\":1,\"event\":{\"type\":\"turn-item.updated\",\"threadId\":\"t1\",\"payload\":{\"id\":\"i1\",\"threadId\":\"t1\",\"type\":\"approval_request\",\"status\":\"waiting\",\"nativeItemRef\":{\"driver\":\"codex\",\"nativeId\":null},\"options\":[{\"decision\":\"acceptForProject\",\"label\":\"Allow in project\"}]}}}")?
+    let .Some(i) = e.event.turn_item()? else { fail t3.Error.Protocol("no item") }
+    assert i.native_item_ref is .Some(r) && r.native_id.is_none()
+    assert i.options is .Some(o) && o[0].decision == .Other("acceptForProject")
+    assert e.event.run()?.is_none()
+    let q = std.json.decode<t3.native.DomainEvent>("{\"type\":\"runtime-request.updated\",\"threadId\":\"t1\",\"payload\":{\"id\":\"req-1\",\"kind\":\"command\",\"status\":\"deferred\",\"decision\":\"once\"}}")?
+    assert q.runtime_request()? is .Some(r) && r.status == .Other("deferred") && r.decision == .Some(.Other("once"))
+    let bad = std.json.decode<t3.native.DomainEvent>("{\"type\":\"turn-item.updated\",\"payload\":{}}")?
+    assert (try bad.turn_item()) is .Err(.Protocol(_))
+}
+
+test "the shell and the commands for threads" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Fake } {
+        script(SHELL, [chunk("[{\"kind\":\"snapshot\",\"snapshot\":{\"schemaVersion\":2,\"snapshotSequence\":10,\"projects\":[{\"id\":\"p1\",\"title\":\"acptui\",\"workspaceRoot\":\"/srv/acptui\"}],\"threads\":[{\"id\":\"t1\",\"projectId\":\"p1\",\"title\":\"Fix bug\",\"status\":\"running\"}],\"archivedThreads\":[]}},{\"kind\":\"thread.updated\",\"sequence\":11,\"location\":\"active\",\"thread\":{\"id\":\"t1\",\"projectId\":\"p1\",\"title\":\"Fix bug\",\"status\":\"waiting\",\"pendingRuntimeRequest\":{\"requestId\":\"req-9\",\"kind\":\"command\",\"prompt\":\"rm -rf\"}}},{\"kind\":\"synchronized\"}]")])
+        script(DISPATCH, success("{\"sequence\":12}"))
+        let c = connect()?
+        let s = c.subscribe_shell()?
+        assert c.next(s)? is .Some(.Snapshot(x)) && x.snapshot.projects[0].title == "acptui" && x.snapshot.threads[0].status == .Some("running")
+        assert c.next(s)? is .Some(.ThreadUpdated(u)) && u.thread.pending_runtime_request is .Some(p) && p.request_id == .Some("req-9")
+        assert c.next(s)? is .Some(.Synchronized(_))
+        c.leave(s)
+        assert c.send_message("t1", "Hello!")? == 12
+        let _ = c.stop_thread("t1", .Some("user"))?
+        let _ = c.visit_thread("t1")?
+        let model = t3.ModelSelection { instance_id: "claudeAgent", model: "claude-sonnet-4-5" }
+        let made = c.create_thread(t3.native.NewThread { project_id: "p1", title: "Fix bug", model_selection: model, thread_id: .Some("t2") })?
+        assert made == ("t2", 12)
+        let r = requests()
+        assert r[1] == "$DISPATCH {\"type\":\"message.dispatch\",\"threadId\":\"t1\",\"text\":\"Hello!\",\"attachments\":[],\"dispatchMode\":{\"type\":\"start_immediately\"},\"createdBy\":\"user\",\"creationSource\":\"web\"}"
+        assert r[2] == "$DISPATCH {\"type\":\"thread.stop\",\"threadId\":\"t1\",\"reason\":\"user\"}"
+        assert r[3].starts_with("$DISPATCH {\"type\":\"thread.visit\",\"threadId\":\"t1\",\"visitedAt\":\"1970-") && r[3].ends_with("\"opened\":true}")
+        assert r[4] == "$DISPATCH {\"type\":\"thread.create\",\"threadId\":\"t2\",\"projectId\":\"p1\",\"title\":\"Fix bug\",\"modelSelection\":{\"instanceId\":\"claudeAgent\",\"model\":\"claude-sonnet-4-5\"},\"runtimeMode\":\"approval-required\",\"interactionMode\":\"default\",\"branch\":null,\"worktreePath\":null,\"createdBy\":\"user\",\"creationSource\":\"web\"}"
+    }
+}
+
+test "moving threads, groups and links" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Fake } {
+        script("peerLinks.names", success("{\"links\":[{\"environmentId\":\"env-vps\",\"label\":\"VPS\"}]}"))
+        script("threadHandoff.options", success("{\"options\":[{\"environmentId\":\"env-vps\",\"label\":\"VPS\",\"projectId\":null,\"reason\":null,\"projectSelectionRequired\":true,\"projectChoices\":[{\"id\":\"p9\",\"title\":\"app\",\"workspaceRoot\":\"/srv/app\"}]}]}"))
+        script("threadHandoff.start", success("{\"state\":\"pending\",\"handoffId\":\"h1\",\"environmentId\":\"env-vps\",\"label\":\"VPS\",\"projectId\":\"p9\"}"))
+        script("threadHandoff.cancel", success("{}"))
+        // As the server ends a method without a result.
+        script("threadHandoff.adopt", [EXIT.clone()])
+        script(DISPATCH, success("{\"sequence\":21}"))
+        script("peerLinks.link", success("{\"environmentId\":\"env-vps\",\"label\":\"VPS\",\"urls\":[\"https://vps.example\"],\"access\":\"auto\",\"linkedAt\":\"2026-12-08T00:00:00Z\",\"expiresAt\":\"2027-01-07T00:00:00Z\",\"lastReachedAt\":null,\"lastError\":null}"))
+        script("peerLinks.unlink", success("{\"removed\":true,\"endedThere\":true}"))
+        let c = connect()?
+        let group = t3.native.ThreadGroup { id: "g-1", name: "release" }
+        assert c.linked_environments()?[0].environment_id == "env-vps"
+        let options = c.handoff_options("t1")?
+        assert options[0].project_selection_required == .Some(true) && options[0].project_choices is .Some(p) && p[0].workspace_root == "/srv/app"
+        let h = c.start_handoff(t3.native.Move { thread_id: "t1", environment_id: "env-vps", project_id: .Some("p9") })?
+        assert h.state == "pending" && h.handoff_id == "h1" && h.project_id == .Some("p9")
+        c.cancel_handoff("t1", turn_item_id: .Some("item-3"))?
+        c.cancel_handoff("t1", handoff_id: .Some("h1"))?
+        c.adopt_handoff("t1")?
+        assert c.set_thread_group("t1", .Some(group), .Clear)? == 21
+        assert c.set_thread_group("t1", .None)? == 21
+        let l = c.link_environment(t3.native.NewLink { url: "https://vps.example", pairing_code: "CODE", access: .Auto, expected_label: .Some("VPS") })?
+        assert l.urls == ["https://vps.example"] && l.status.is_none()
+        assert c.unlink_environment("env-vps")?.removed
+        assert requests() == [
+            "peerLinks.names {}",
+            "threadHandoff.options {\"threadId\":\"t1\"}",
+            "threadHandoff.start {\"threadId\":\"t1\",\"environmentId\":\"env-vps\",\"projectId\":\"p9\"}",
+            "threadHandoff.cancel {\"threadId\":\"t1\",\"turnItemId\":\"item-3\"}",
+            "threadHandoff.cancel {\"threadId\":\"t1\",\"handoffId\":\"h1\"}",
+            "threadHandoff.adopt {\"threadId\":\"t1\"}",
+            "$DISPATCH {\"type\":\"thread.group.set\",\"threadId\":\"t1\",\"group\":{\"id\":\"g-1\",\"name\":\"release\"},\"expectedGroup\":null}",
+            "$DISPATCH {\"type\":\"thread.group.set\",\"threadId\":\"t1\",\"group\":null}",
+            "peerLinks.link {\"url\":\"https://vps.example\",\"pairingCode\":\"CODE\",\"access\":\"auto\",\"expectedLabel\":\"VPS\"}",
+            "peerLinks.unlink {\"environmentId\":\"env-vps\"}",
+        ]
+    }
+}
+
+test "half an emoji, and a message that cannot be read" {
+    provide { std.sys.Clock.Test, Fake } {
+        script(THREAD, [chunk("[${ITEM.replace("Hel", "done \\ud83c")}]"), "<ack>", EXIT])
+        script("server.getConfig", ["{\"_tag\":\"Exit\",\"requestId\":\"#\",\"exit\":\"not-a-valid-exit\"}"])
+        script("s", [chunk("\"no list\"")])
+        let c = connect()?
+        let s = c.subscribe_thread("t1")?
+        assert c.next(s)? is .Some(.Event(e)) && e.event.turn_item()? is .Some(i) && i.text == .Some("done ?")
+        assert c.next(s)?.is_none()
+        // It names the request, so that fails instead of waiting for ever.
+        assert (try c.server_config()) is .Err(.Rpc { message, .. }) && message.contains("unreadable")
+        let odd = c.stream<std.json.Value>("s", value("{}"))?
+        assert (try c.next(odd)) is .Err(.Rpc { message, .. }) && message.contains("unreadable")
+        let stopped = sent("Interrupt")
+        assert stopped[stopped.len() - 1].contains("\"requestId\":\"3\"")
+    }
+}
+
+test "another environment gets no token" {
+    provide { std.sys.Clock.Test, Fake } {
+        assert (try t3.native.Client.connect(URL, "token", .Some("env-2"))) is .Err(.Auth(why)) && why.contains("expected 'env-2'")
+        assert Control.world().seen.len() == 1
+    }
+}
+
+@timeout(ms: 30_000)
+test "a socket that cannot connect does not tell its ticket" {
+    provide { std.sys.Host, http.DnsLookup, t3.Sockets.Live } {
+        // A port that nothing listens on.
+        let listener = http.listen_on(0x7f00_0001, 0)?
+        let port = std.sys.Net.local_port(listener) ?? 1
+        std.sys.Net.close_quiet(move listener)
+        assert (try t3.Sockets.dial("ws://127.0.0.1:$port/ws?wsTicket=secret-ticket")) is .Err(.Connection(why)) && why.contains("127.0.0.1:$port/ws") && !why.contains("secret-ticket")
+    }
+}

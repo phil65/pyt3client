@@ -1,0 +1,907 @@
+{
+ "source": "https://github.com/pingdotgg/t3code/blob/e642c1fa8fc2a4ee34376427185afc6b5859538d/packages/contracts/src/orchestrationV2.ts",
+ "types": {
+  "ApprovalOption": {
+   "type": "object",
+   "description": "A choice an approval request offers (`ProviderApprovalOption`).",
+   "properties": {
+    "decision": {
+     "type": "string",
+     "enum": [
+      "accept",
+      "acceptForSession",
+      "acceptAlways",
+      "decline",
+      "cancel"
+     ]
+    },
+    "label": {
+     "type": "string"
+    },
+    "warning": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "decision",
+    "label"
+   ],
+   "additionalProperties": true
+  },
+  "NativeItemRef": {
+   "type": "object",
+   "description": "The provider's own id of what an item stands for (`OrchestrationV2ProviderRef`). An approval request shares it with the tool call it is about.",
+   "properties": {
+    "driver": {
+     "type": "string"
+    },
+    "nativeId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "driver"
+   ],
+   "additionalProperties": true
+  },
+  "TurnItem": {
+   "type": "object",
+   "description": "A timeline row (`OrchestrationV2TurnItem`): a message, reasoning, tool work, a request. `type` is `user_message`, `assistant_message`, `reasoning`, `command_execution`, `file_change`, `dynamic_tool`, `approval_request`, `user_input_request`, `handoff_request`, `feedback_request`, `checkpoint` and more.",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "What `/mcp`'s thread reads call `itemId`."
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "`idle`, `pending`, `running`, `waiting`, `completed`, `interrupted`, `failed`, `cancelled` or `rolled_back`."
+    },
+    "runId": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string",
+     "description": "Text of message and reasoning items; complete once `streaming` is false."
+    },
+    "streaming": {
+     "type": "boolean"
+    },
+    "nativeItemRef": {
+     "$ref": "NativeItemRef"
+    },
+    "requestId": {
+     "type": "string",
+     "description": "For `approval_request` and `user_input_request`: the runtime request to answer."
+    },
+    "requestKind": {
+     "type": "string",
+     "description": "For `approval_request`: `command`, `file-read`, `file-change`, `mcp-elicitation` or `permission` (`ProviderRequestKind`)."
+    },
+    "prompt": {
+     "type": "string",
+     "description": "For `approval_request`: what is to be approved, such as the command."
+    },
+    "reason": {
+     "type": "string"
+    },
+    "options": {
+     "type": "array",
+     "items": {
+      "$ref": "ApprovalOption"
+     },
+     "description": "For `approval_request`: the decisions on offer, when the provider names them."
+    }
+   },
+   "required": [
+    "id",
+    "threadId",
+    "type",
+    "status"
+   ],
+   "additionalProperties": true
+  },
+  "Run": {
+   "type": "object",
+   "description": "A run of a thread (`run.created` / `run.updated`).",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "`preparing`, `queued`, `starting`, `running`, `waiting`, `completed`, `interrupted`, `failed`, `cancelled` or `rolled_back`."
+    },
+    "permissionDenied": {
+     "type": "boolean",
+     "description": "Set when the run ended on tool calls the provider blocked without asking the user."
+    }
+   },
+   "required": [
+    "id",
+    "threadId",
+    "status"
+   ],
+   "additionalProperties": true
+  },
+  "RuntimeRequest": {
+   "type": "object",
+   "description": "An approval or question a provider waits on (`OrchestrationV2RuntimeRequest`).",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "description": "A `ProviderRequestKind`, or `dynamic_tool_call`, `user_input`, `auth_refresh`."
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "pending",
+      "resolved",
+      "expired",
+      "cancelled"
+     ]
+    },
+    "decision": {
+     "type": "string",
+     "enum": [
+      "accept",
+      "acceptForSession",
+      "acceptAlways",
+      "decline",
+      "cancel"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "status"
+   ],
+   "additionalProperties": true
+  },
+  "DomainEvent": {
+   "type": "object",
+   "description": "A thread event (`OrchestrationV2DomainEvent`); `payload` depends on `type`.",
+   "properties": {
+    "type": {
+     "type": "string"
+    },
+    "payload": {
+     "type": "object"
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "runId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "payload"
+   ],
+   "additionalProperties": true
+  },
+  "ThreadSnapshot": {
+   "type": "object",
+   "description": "The thread as it is when the subscription starts; events continue after it.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "snapshot"
+     ]
+    },
+    "snapshotSequence": {
+     "type": "integer"
+    },
+    "projection": {
+     "type": "object",
+     "description": "`OrchestrationV2ThreadProjection`: thread, runs, turn items, requests, ..."
+    }
+   },
+   "required": [
+    "kind",
+    "snapshotSequence",
+    "projection"
+   ],
+   "additionalProperties": true
+  },
+  "ThreadEvent": {
+   "type": "object",
+   "description": "One event of the thread, in `sequence` order.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "event"
+     ]
+    },
+    "sequence": {
+     "type": "integer"
+    },
+    "event": {
+     "$ref": "DomainEvent"
+    }
+   },
+   "required": [
+    "kind",
+    "sequence",
+    "event"
+   ],
+   "additionalProperties": true
+  },
+  "ThreadSynchronized": {
+   "type": "object",
+   "description": "The subscription caught up with the thread; sent when asked for with `completion_marker`.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "synchronized"
+     ]
+    },
+    "eventLogId": {
+     "type": "string",
+     "description": "The event log the sequences belong to, to resume with. `.None` when it is the one the subscription named, and from servers before 0.1.18-nightly.20261223.6670."
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": true
+  },
+  "ProjectShell": {
+   "type": "object",
+   "description": "A project row in the workspace shell (`OrchestrationProjectShell`).",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "workspaceRoot": {
+     "type": "string"
+    },
+    "defaultModelSelection": {
+     "type": "object"
+    },
+    "pinnedAt": {
+     "type": "string"
+    },
+    "archivedAt": {
+     "type": "string"
+    },
+    "createdAt": {
+     "type": "string"
+    },
+    "updatedAt": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "title",
+    "workspaceRoot"
+   ],
+   "additionalProperties": true
+  },
+  "PendingRuntimeRequestSummary": {
+   "type": "object",
+   "description": "A pending approval or input request, in short.",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "requestId": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string"
+    },
+    "prompt": {
+     "type": "string"
+    }
+   },
+   "required": [],
+   "additionalProperties": true
+  },
+  "LatestVisibleMessageSummary": {
+   "type": "object",
+   "description": "The latest visible message, in short.",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "role": {
+     "type": "string"
+    },
+    "type": {
+     "type": "string"
+    },
+    "createdAt": {
+     "type": "string"
+    }
+   },
+   "required": [],
+   "additionalProperties": true
+  },
+  "ThreadGroup": {
+   "type": "object",
+   "description": "A thread group (`ThreadGroup`): threads sharing `id` form one group across machines. Groups need the server's Thread groups beta. Unknown members are dropped, since it is sent back in commands.",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "1-64 characters of `[a-zA-Z0-9_-]`; a UUID works."
+    },
+    "name": {
+     "type": "string",
+     "description": "A short topic, at most 80 characters."
+    },
+    "icon": {
+     "type": "object",
+     "description": "`ProjectIconOverride`."
+    }
+   },
+   "required": [
+    "id",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "ThreadHandoff": {
+   "type": "object",
+   "description": "A thread's move to another machine (`OrchestrationV2ThreadHandoff`). `state` goes `pending` (proposed or accepted, waiting for the turn to end), `departing` (the git bundle and conversation are being sent), then `departed` (`thread_id` names the thread there; the copy here is read-only) or `failed` (`last_error`).",
+   "properties": {
+    "state": {
+     "type": "string",
+     "description": "`pending`, `departing`, `departed` or `failed`; plain text, so that a new one does not break the shell stream."
+    },
+    "handoffId": {
+     "type": "string"
+    },
+    "environmentId": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "projectId": {
+     "type": "string"
+    },
+    "continuationPrompt": {
+     "type": "string"
+    },
+    "acceptedAt": {
+     "type": "string"
+    },
+    "threadId": {
+     "type": "string",
+     "description": "For `departed`: the thread on the destination."
+    },
+    "lastError": {
+     "type": "string",
+     "description": "For `failed`: why the move did not happen."
+    }
+   },
+   "required": [
+    "state",
+    "handoffId",
+    "environmentId",
+    "label"
+   ],
+   "additionalProperties": true
+  },
+  "HandoffProjectChoice": {
+   "type": "object",
+   "description": "A destination project a move may land in (`ThreadHandoffProjectChoice`).",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "workspaceRoot": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "title",
+    "workspaceRoot"
+   ],
+   "additionalProperties": true
+  },
+  "HandoffOption": {
+   "type": "object",
+   "description": "A machine a thread can move to (`ThreadHandoffOption`).",
+   "properties": {
+    "environmentId": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "projectId": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string",
+     "description": "Set when the move is not possible there now, and says why."
+    },
+    "projectSelectionRequired": {
+     "type": "boolean",
+     "description": "The move needs one of `project_choices` as its project."
+    },
+    "projectChoices": {
+     "type": "array",
+     "items": {
+      "$ref": "HandoffProjectChoice"
+     }
+    }
+   },
+   "required": [
+    "environmentId",
+    "label"
+   ],
+   "additionalProperties": true
+  },
+  "LinkedEnvironment": {
+   "type": "object",
+   "description": "A linked environment's name (`PeerLinkName`), from `peerLinks.names`.",
+   "properties": {
+    "environmentId": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "environmentId",
+    "label"
+   ],
+   "additionalProperties": true
+  },
+  "PeerLink": {
+   "type": "object",
+   "description": "A link to another environment (`PeerLink`, `PeerLinkSummary` with `status`): this environment signed in to the peer's `/mcp` with a pairing code from the peer. The peer enforces `access` and can revoke the link from its own side.",
+   "properties": {
+    "environmentId": {
+     "type": "string"
+    },
+    "label": {
+     "type": "string"
+    },
+    "urls": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Addresses the peer was linked at, tried in order."
+    },
+    "access": {
+     "type": "string"
+    },
+    "linkedAt": {
+     "type": "string"
+    },
+    "expiresAt": {
+     "type": "string"
+    },
+    "lastReachedAt": {
+     "type": "string"
+    },
+    "lastError": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "From `peerLinks.list`: `reachable`, `unreachable` or `expired`."
+    }
+   },
+   "required": [
+    "environmentId",
+    "label",
+    "urls",
+    "access",
+    "linkedAt",
+    "expiresAt"
+   ],
+   "additionalProperties": true
+  },
+  "PeerLinkRemoved": {
+   "type": "object",
+   "description": "What `peerLinks.unlink` did (`PeerLinkRemoveResult`).",
+   "properties": {
+    "removed": {
+     "type": "boolean"
+    },
+    "endedThere": {
+     "type": "boolean",
+     "description": "Whether the peer ended the link's session too (older peers never do)."
+    }
+   },
+   "required": [
+    "removed"
+   ],
+   "additionalProperties": true
+  },
+  "ThreadShell": {
+   "type": "object",
+   "description": "A thread row in the workspace shell (`OrchestrationV2ThreadShell`).",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "projectId": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "description": "`idle` if the server does not say."
+    },
+    "providerInstanceId": {
+     "type": "string"
+    },
+    "modelSelection": {
+     "type": "object"
+    },
+    "runtimeMode": {
+     "type": "string"
+    },
+    "interactionMode": {
+     "type": "string"
+    },
+    "branch": {
+     "type": "string"
+    },
+    "worktreePath": {
+     "type": "string"
+    },
+    "activeRunId": {
+     "type": "string"
+    },
+    "latestRunId": {
+     "type": "string"
+    },
+    "activityRunStatus": {
+     "type": "string"
+    },
+    "latestRunPermissionDenied": {
+     "type": "boolean",
+     "description": "Set when the latest run ended on tool calls the provider blocked itself."
+    },
+    "latestRunQuiet": {
+     "type": "boolean",
+     "description": "Set when the latest run is a completed scheduled run without a reply."
+    },
+    "lastResultAt": {
+     "type": "string",
+     "description": "While `latest_run_quiet`: when the last result before the quiet runs came in."
+    },
+    "lastError": {
+     "type": "string"
+    },
+    "pendingRuntimeRequest": {
+     "$ref": "PendingRuntimeRequestSummary"
+    },
+    "latestVisibleMessage": {
+     "$ref": "LatestVisibleMessageSummary"
+    },
+    "pinnedAt": {
+     "type": "string"
+    },
+    "archivedAt": {
+     "type": "string"
+    },
+    "settledAt": {
+     "type": "string"
+    },
+    "lastVisitedAt": {
+     "type": "string"
+    },
+    "updatedAt": {
+     "type": "string"
+    },
+    "createdAt": {
+     "type": "string"
+    },
+    "deletedAt": {
+     "type": "string"
+    },
+    "group": {
+     "$ref": "ThreadGroup"
+    },
+    "handoff": {
+     "$ref": "ThreadHandoff",
+     "description": "Set while the thread moves to another machine, or after it moved there."
+    },
+    "handoffBlocked": {
+     "type": "boolean",
+     "description": "Set while some run blocks a user-started move (including a queued run held after Stop)."
+    }
+   },
+   "required": [
+    "id",
+    "projectId",
+    "title"
+   ],
+   "additionalProperties": true
+  },
+  "ShellSnapshotData": {
+   "type": "object",
+   "description": "The projects and threads at the start (`OrchestrationV2ShellSnapshot`).",
+   "properties": {
+    "schemaVersion": {
+     "type": "integer"
+    },
+    "snapshotSequence": {
+     "type": "integer"
+    },
+    "eventLogId": {
+     "type": "string",
+     "description": "The event log `snapshot_sequence` belongs to, to resume with (`.None` from servers before 0.1.18-nightly.20261223.6670)."
+    },
+    "projects": {
+     "type": "array",
+     "items": {
+      "$ref": "ProjectShell"
+     },
+     "default": []
+    },
+    "threads": {
+     "type": "array",
+     "items": {
+      "$ref": "ThreadShell"
+     },
+     "default": []
+    },
+    "archivedThreads": {
+     "type": "array",
+     "items": {
+      "$ref": "ThreadShell"
+     },
+     "default": []
+    }
+   },
+   "required": [],
+   "additionalProperties": true
+  },
+  "ShellSnapshot": {
+   "type": "object",
+   "description": "The workspace shell as it is at the start.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "snapshot"
+     ]
+    },
+    "snapshot": {
+     "$ref": "ShellSnapshotData"
+    }
+   },
+   "required": [
+    "kind",
+    "snapshot"
+   ],
+   "additionalProperties": true
+  },
+  "ShellProjectUpdated": {
+   "type": "object",
+   "description": "A project was created or updated.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "project.updated"
+     ]
+    },
+    "sequence": {
+     "type": "integer"
+    },
+    "project": {
+     "$ref": "ProjectShell"
+    }
+   },
+   "required": [
+    "kind",
+    "sequence",
+    "project"
+   ],
+   "additionalProperties": true
+  },
+  "ShellProjectRemoved": {
+   "type": "object",
+   "description": "A project was removed.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "project.removed"
+     ]
+    },
+    "sequence": {
+     "type": "integer"
+    },
+    "projectId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "sequence",
+    "projectId"
+   ],
+   "additionalProperties": true
+  },
+  "ShellThreadUpdated": {
+   "type": "object",
+   "description": "A thread row was created or updated.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "thread.updated"
+     ]
+    },
+    "sequence": {
+     "type": "integer"
+    },
+    "location": {
+     "type": "string",
+     "enum": [
+      "active",
+      "archive"
+     ]
+    },
+    "thread": {
+     "$ref": "ThreadShell"
+    }
+   },
+   "required": [
+    "kind",
+    "sequence",
+    "location",
+    "thread"
+   ],
+   "additionalProperties": true
+  },
+  "ShellThreadRemoved": {
+   "type": "object",
+   "description": "A thread row was removed from `location`.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "thread.removed"
+     ]
+    },
+    "sequence": {
+     "type": "integer"
+    },
+    "location": {
+     "type": "string",
+     "enum": [
+      "active",
+      "archive"
+     ]
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "deleted": {
+     "type": "boolean",
+     "description": "Set when the thread was deleted; `.None` when it was archived, and from servers before 0.1.19-nightly, which do not tell the two apart."
+    }
+   },
+   "required": [
+    "kind",
+    "sequence",
+    "location",
+    "threadId"
+   ],
+   "additionalProperties": true
+  },
+  "ShellSynchronized": {
+   "type": "object",
+   "description": "The shell subscription caught up; sent when asked for with `completion_marker`.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "synchronized"
+     ]
+    },
+    "throughSequence": {
+     "type": "integer",
+     "description": "The last sequence that the replay covered."
+    },
+    "eventLogId": {
+     "type": "string",
+     "description": "As in [[ThreadSynchronized]]."
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": true
+  },
+  "ShellSnapshotRequired": {
+   "type": "object",
+   "description": "The gap to resume over is too large; subscribe again without a cursor.",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "snapshot-required"
+     ]
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "additionalProperties": true
+  },
+  "ThreadStreamItem": {
+   "description": "What `subscribeThread` streams.",
+   "anyOf": [
+    {
+     "$ref": "ThreadSnapshot"
+    },
+    {
+     "$ref": "ThreadEvent"
+    },
+    {
+     "$ref": "ThreadSynchronized"
+    }
+   ]
+  },
+  "ShellStreamItem": {
+   "description": "What `subscribeShell` streams.",
+   "anyOf": [
+    {
+     "$ref": "ShellSnapshot"
+    },
+    {
+     "$ref": "ShellProjectUpdated"
+    },
+    {
+     "$ref": "ShellProjectRemoved"
+    },
+    {
+     "$ref": "ShellThreadUpdated"
+    },
+    {
+     "$ref": "ShellThreadRemoved"
+    },
+    {
+     "$ref": "ShellSynchronized"
+    },
+    {
+     "$ref": "ShellSnapshotRequired"
+    }
+   ]
+  }
+ }
+}

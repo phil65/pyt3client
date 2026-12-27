@@ -1,0 +1,191 @@
+/// `t3b`: drives T3 Code environments, here or elsewhere, from a shell.
+///
+/// T3 Code's own `t3` works only on the machine of the server, as it reads its data folder. `t3b` signs in to an
+/// environment once (`t3b login`) and then works from wherever it can reach it.
+///
+/// It exits with 0 when all went well (and the run completed), 1 when something failed, 2 when the agent waits for an
+/// answer or approval (and for a wrong command line) and 3 when `--timeout` ran out, as upstream's `t3 thread … --wait`.
+namespace t3.cli
+
+pub const VERSION: str = "0.1.0"
+
+/// Drives T3 Code environments (local or remote) over MCP and native WebSocket RPC.
+@derive(cli.Command)
+priv struct Cli {
+    @cli.Command(env: "PYT3_ENV", value_name: "ALIAS", help: "Saved environment (see `t3b envs`)") env: Option<str>,
+    command: Verb,
+}
+
+@derive(cli.Command)
+pub enum Verb {
+    /// Signs in with a one-time pairing code and saves the token.
+    Login(Login),
+    /// Signs in to the native WebSocket RPC (live streaming, approvals, moves) and saves the token.
+    LoginNative(LoginNative),
+    /// Revokes the MCP token, if the server can, and forgets a saved sign-in, the native one included.
+    Logout(Logout),
+    /// Lists the saved environments, without their tokens.
+    Envs(Json),
+    /// Lists threads, newest first, or searches them.
+    Threads(Threads),
+    /// Shows a thread's state and its latest messages.
+    Show(Show),
+    /// Starts a thread and prints its ID, or with --wait the agent's reply.
+    Start(Start),
+    /// Sends a message to a thread.
+    Send(Send),
+    /// Waits until a thread's run ends; the exit code tells how.
+    Wait(Wait),
+    /// Interrupts a thread's running turn.
+    Interrupt(Interrupt),
+    /// Lists the questions a thread's agent waits on (for approvals see `watch` and `approve`).
+    Pending(OfThread),
+    /// Answers an agent's question (for approvals use `approve`).
+    Answer(Answer),
+    /// Streams what happens in a thread, live over native RPC (needs `login-native`).
+    Watch(Watch),
+    /// Approves or declines a permission request over native RPC (needs `login-native`).
+    Approve(Approve),
+    /// Lists the linked environments, your other machines, with access and health (native).
+    Links(Json),
+    /// Links this environment to another machine, so that threads can run and move there (native).
+    Link(Link),
+    /// Removes the link to another machine (native).
+    Unlink(Unlink),
+    /// Moves a thread with its conversation and code to a linked machine (native).
+    Move(Move),
+    /// Lists the projects.
+    Projects(Json),
+    /// Lists the providers and their models.
+    Models(Json),
+    /// Configures, organizes, queues and forks threads.
+    Thread(ThreadVerb),
+    /// Lists, shows, creates, updates, deletes and clones projects, and lists worktrees.
+    Project(ProjectVerb),
+    /// Shows the environment's status and pressure, its preferences and themes.
+    Env(EnvVerb),
+    /// Lists or configures the MCP servers that T3 Code gives its agents.
+    Mcp(McpVerb),
+    /// Lists, creates, runs and deletes scheduled tasks.
+    Schedule(ScheduleVerb),
+    /// Shows, starts, signals, resumes, cancels and stops durable workflow runs.
+    Workflow(WorkflowVerb),
+    /// Lists, reads, creates, updates, reviews, merges and watches pull requests.
+    Pr(PrVerb),
+    /// Reads the logs of a pull request's failing checks, or runs them again.
+    Ci(CiVerb),
+    /// Lists, reads, creates, comments on and updates issues of the tracker.
+    Issue(IssueVerb),
+    /// Lists the MCP tools the server offers this sign-in, or shows the schema of one.
+    Tools(Tools),
+    /// Calls any MCP tool and prints its result.
+    Call(Raw),
+}
+
+@derive(cli.Command, Copy)
+priv struct Json { @cli.Command(help: "Print JSON instead of text") json: bool }
+
+@derive(cli.Command)
+priv struct OfThread {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+/// Runs one command line, that of [[std.sys.Env]], and gives its exit code.
+pub fn run() -> u8 needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+    let line: Result<Cli, cli.Usage> = try cli.try_parse_env_as<Cli>("t3b", VERSION)
+    match move line {
+        .Err(u) => cli.report(move u)
+        .Ok(c) => {
+            let done: Result<u8, Stop> = try c.command.obey(c.env)
+            match move done {
+                .Ok(code) => code
+                .Err(s) => {
+                    if s.message != "" { std.sys.Stdio.eprintln("error: ${s.message}") }
+                    if s.hint != "" { std.sys.Stdio.eprintln("hint: ${s.hint}") }
+                    s.code
+                }
+            }
+        }
+    }
+}
+
+pub fn Verb.obey(v: Verb, env: Option<str>) -> u8 needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { Stop } {
+    match v {
+        .Login(a) => login(a)?
+        .LoginNative(a) => login_native(a)?
+        .Logout(a) => logout(a, env)?
+        .Envs(a) => envs(a.json)?
+        .Watch(_) | .Approve(_) | .Links(_) | .Link(_) | .Unlink(_) | .Move(_) => {
+            let (alias, me) = native_sign_in(env)?
+            try { v.over_socket(me)? } catch {
+                Stop { message, hint, code } => fail Stop { message, hint, code },
+                e => fail explain(e, alias, me.base_url, LOGIN_NATIVE_HINT),
+            }
+        }
+        _ => {
+            let (alias, me) = sign_in(env)?
+            let c = t3.Client.of(me)
+            defer c.close()
+            try { v.over_mcp(mut c)? } catch {
+                Stop { message, hint, code } => fail Stop { message, hint, code },
+                e => fail explain(e, alias, me.base_url, LOGIN_HINT),
+            }
+        }
+    }
+}
+
+pub fn Verb.over_mcp(v: Verb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { t3.Error, Stop } {
+    match v {
+        .Threads(a) => threads(mut c, a)?
+        .Show(a) => show(mut c, a)?
+        .Start(a) => start(mut c, a)?
+        .Send(a) => send(mut c, a)?
+        .Wait(a) => wait(mut c, a)?
+        .Interrupt(a) => interrupt(mut c, a)?
+        .Pending(a) => pending(mut c, a)?
+        .Answer(a) => answer(mut c, a)?
+        .Projects(a) => projects(mut c, a.json)?
+        .Models(a) => models(mut c, a.json)?
+        .Thread(a) => a.obey(mut c)?
+        .Project(a) => a.obey(mut c)?
+        .Env(a) => a.obey(mut c)?
+        .Mcp(a) => a.obey(mut c)?
+        .Schedule(a) => a.obey(mut c)?
+        .Workflow(a) => a.obey(mut c)?
+        .Pr(a) => a.obey(mut c)?
+        .Ci(a) => a.obey(mut c)?
+        .Issue(a) => a.obey(mut c)?
+        .Tools(a) => tools(mut c, a)?
+        .Call(a) => call(mut c, a)?
+        _ => fail stop("not a command over MCP")
+    }
+}
+
+/// What went wrong with the environment `alias`, for people.
+priv fn explain(e: t3.Error, alias: str, url: str, hint: str) -> Stop {
+    match e {
+        .Tool { code, message, .. } => Stop { message: "$code: $message", hint: if code == "capability_denied" { hint.clone() } else { "" } }
+        .Auth(why) => Stop { message: "auth: $why", hint: hint.clone() }
+        .Mcp { message, .. } => stop("request: $message")
+        .Rpc => stop("rpc: ${e.message()}")
+        .Http { status, .. } => stop("http $status: ${e.message()}")
+        .Protocol(why) => stop("protocol: $why")
+        .Connection(why) => stop("cannot reach '$alias' at $url: $why")
+    }
+}
+
+/// The roots of trust for https and wss: those in the file `$SSL_CERT_FILE`, such as a private CA, or else the system's.
+priv layer Roots(file: str): std.sys.TlsRoots needs { std.sys.TlsRoots, std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if file == "" { return std.sys.TlsRoots.system_roots()? }
+        .Pem { bytes: std.bytes.Bytes.from_vec(std.sys.Fs.read(file)?) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let file = std.sys.Env.var("SSL_CERT_FILE") ?? ""
+    provide { Roots(file) } {
+        provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()), t3.Sockets.Live } { run() }
+    }
+}

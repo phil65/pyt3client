@@ -1,0 +1,42 @@
+/// The generated types. `tools/roundtrip.py` tries all of them with random values, and `tools/generate.py --check` says
+/// whether they belong to the snapshot; these are the cases with a story.
+namespace t3.testing
+
+test "a call has the tool's own names" {
+    let c = t3.thread_wait(t3.ThreadWaitInput { thread_id: "t1", timeout_ms: .Some(1000.0) })
+    assert c.tool == "t3_thread_wait" && c.arguments == "{\"threadId\":\"t1\",\"timeoutMs\":1000.0}"
+    // `null` where the server tells it from nothing.
+    let q = t3.QueueInput { action: .Reorder, before_run_id: .Clear }
+    assert std.json.encode(q) == "{\"action\":\"reorder\",\"beforeRunId\":null}"
+    assert t3.known_tools().len() == 69
+}
+
+test "every tool that takes a model takes the same type" {
+    let m = std.json.decode<t3.ModelSelection>("{\"instanceId\":\"codex\",\"model\":\"gpt-5\",\"options\":[{\"id\":\"reasoningEffort\",\"value\":\"high\"},{\"id\":\"fast\",\"value\":true}]}")?
+    assert m.options is .Some(o) && o[0].value == .Text("high") && o[1].value == .Flag(true)
+    let _ = t3.ThreadLaunchInput { title: "x", model_selection: .Some(m.clone()) }
+    let _ = t3.ThreadConfigureInput { model_selection: .Some(m.clone()) }
+    let _ = t3.ProjectCreateInput { title: "x", default_model_selection: .Some(m.clone()) }
+    let _ = t3.ProjectUpdateInput { project_id: "x", default_model_selection: .Some(m) }
+}
+
+test "a thread read in short" {
+    // The agent of a thread gets later pages with little more than IDs.
+    let r = std.json.decode<t3.ThreadReadOutput>("{\"thread\":{\"threadId\":\"t1\",\"title\":\"x\"},\"recentRuns\":[],\"items\":[{\"position\":0,\"itemId\":\"i0\",\"runId\":null,\"type\":\"assistant_message\",\"updatedAt\":\"2026-12-27T00:00:00.000Z\"}],\"nextPosition\":null,\"hasMore\":false}")?
+    assert r.thread.status.is_none() && r.items[0].status.is_none()
+}
+
+test "a list of scheduled tasks leaves the prompts out" {
+    let r = std.json.decode<t3.ListScheduledTasksOutput>("{\"tasks\":[{\"scheduledTaskId\":\"st-1\",\"title\":\"Nightly\",\"enabled\":true,\"projectId\":\"p-1\",\"boundThreadId\":null,\"freshSession\":true,\"schedule\":{\"type\":\"interval\",\"everyMs\":3600000},\"nextRunAt\":null,\"lastRunStatus\":\"never\"}]}")?
+    assert r.tasks[0].prompt.is_none() && r.tasks[0].schedule is .Interval(i) && i.every_ms == 3_600_000
+}
+
+test "what a newer server adds stays" {
+    let text = "{\"threadId\":\"t1\",\"runId\":null,\"status\":\"dreaming\",\"timedOut\":false,\"mood\":{\"a\":[1]}}"
+    let r = std.json.decode<t3.ThreadWaitOutput>(text)?
+    assert r.status == .Other("dreaming") && r.extra.len() == 1 && r.extra[0].0 == "mood"
+    let again = std.json.encode(r)
+    assert again.contains("\"status\":\"dreaming\"") && again.ends_with(",\"mood\":{\"a\":[1]}}")
+    // What it knows has to be right, and the error does not tell the value.
+    assert (try std.json.decode<t3.ThreadWaitOutput>("{\"threadId\":7,\"status\":\"idle\",\"timedOut\":false}")).is_err()
+}

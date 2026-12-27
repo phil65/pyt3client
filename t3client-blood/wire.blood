@@ -1,0 +1,167 @@
+/// Helpers of the generated codecs in `schema.blood` and `native_schema.blood`.
+namespace t3.wire
+
+/// One of the plain values that some options and arguments take.
+@derive(std.Eq)
+pub enum Scalar {
+    Text(str)
+    Int(i64)
+    Flag(bool)
+}
+
+/// As a person writes it: `high`, `3`, `true`.
+pub fn Scalar.to_str(x: Scalar) -> str {
+    match x {
+        .Text(s) => s.clone()
+        .Int(n) => "$n"
+        .Flag(b) => if b { "true" } else { "false" }
+    }
+}
+
+impl std.Json for Scalar {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => std.Json.to_json(v, mut out, mut at)
+            .Int(v) => std.Json.to_json(v, mut out, mut at)
+            .Flag(v) => std.Json.to_json(v, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Scalar fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Scalar fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let first: u8 = if start < bytes.len() { bytes[start] } else { 0 }
+        match first {
+            '"' => .Text(std.Json.from_json_at<str>(bytes, mut at, depth)?)
+            't' | 'f' => .Flag(std.Json.from_json_at<bool>(bytes, mut at, depth)?)
+            _ => .Int(std.Json.from_json_at<i64>(bytes, mut at, depth)?)
+        }
+    }
+    fn absent() -> Scalar fails { std.json.Bad } { fail missing("Scalar") }
+}
+
+/// A number that may be infinite or none at all. JSON has no such numbers, so they come as text.
+@derive(std.Eq, std.Show, Copy)
+pub enum Number {
+    Finite(f64)
+    Infinity
+    NegativeInfinity
+    NaN
+}
+
+/// The number, unless it is infinite or none.
+pub fn Number.finite(x: Number) -> Option<f64> { if x is .Finite(n) { .Some(n) } else { .None } }
+
+impl std.Json for Number {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Finite(n) => std.Json.to_json(n, mut out, mut at)
+            .Infinity => std.json.put_str(mut out, mut at, "Infinity")
+            .NegativeInfinity => std.json.put_str(mut out, mut at, "-Infinity")
+            .NaN => std.json.put_str(mut out, mut at, "NaN")
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Number fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Number fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start >= bytes.len() || bytes[start] != '"' { return .Finite(std.Json.from_json_at<f64>(bytes, mut at, depth)?) }
+        let name: str = std.Json.from_json_at<str>(bytes, mut at, depth)?
+        match name {
+            "Infinity" => .Infinity,
+            "-Infinity" => .NegativeInfinity,
+            "NaN" => .NaN,
+            _ => fail std.json.Bad { at: start, field: .None, expected: "a number", found: .Str },
+        }
+    }
+    fn absent() -> Number fails { std.json.Bad } { fail missing("Number") }
+}
+
+pub fn missing(key: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .Some(key.clone()), expected: "a required field", found: .Missing }
+}
+
+pub fn unexpected(key: str, expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, field: .Some(key.clone()), expected: expected.clone(), found: .Str }
+}
+
+/// Decodes all of `raw`, one complete JSON value.
+pub fn decode<T: std.Json>(raw: [u8]) -> T fails { std.json.Bad } {
+    let at: u64 = 0
+    std.Json.from_json_at<T>(raw, mut at, 0)?
+}
+
+/// The member `key` of an object that tells its kind, or `.None` when it is missing or `null`.
+pub fn tag(raw: [u8], key: str) -> Option<str> fails { std.json.Bad } { std.json.Cursor.new(raw).opt_str(key)? }
+
+/// Whether an object has the member `key`.
+pub fn has(raw: [u8], key: str) -> bool fails { std.json.Bad } { std.json.Cursor.new(raw).get_field(key)?.is_some() }
+
+/// Checks a member that can hold only `value`.
+pub fn expect(raw: [u8], key: str, value: str) fails { std.json.Bad } {
+    let found = tag(raw, key)? ?? fail missing(key)
+    if found != value { fail unexpected(key, value) }
+}
+
+priv fn key(mut out: [u8], mut at: u64, mut first: bool, name: str) {
+    if !first { std.json.put(mut out, mut at, ",") }
+    first = false
+    std.json.put_str(mut out, mut at, name)
+    std.json.put(mut out, mut at, ":")
+}
+
+pub fn field<T: std.Json>(mut out: [u8], mut at: u64, mut first: bool, name: str, v: T) {
+    key(mut out, mut at, mut first, name)
+    std.Json.to_json(v, mut out, mut at)
+}
+
+pub fn field_opt<T: std.Json>(mut out: [u8], mut at: u64, mut first: bool, name: str, v: Option<T>) {
+    if v is .Some(x) { field(mut out, mut at, mut first, name, x) }
+}
+
+pub fn field_patch<T: std.Json>(mut out: [u8], mut at: u64, mut first: bool, name: str, v: std.FieldPatch<T>) {
+    if v is .Unchanged { return }
+    field(mut out, mut at, mut first, name, v)
+}
+
+/// Writes the members a type does not know.
+pub fn extra(mut out: [u8], mut at: u64, mut first: bool, all: [(str, std.json.Value)]) {
+    for (name, v) in all { field(mut out, mut at, mut first, name, v) }
+}
+
+/// `text` with `?` for each lone half of a UTF-16 pair, such as half an emoji from a string that JavaScript cut.
+/// JSON readers refuse those.
+pub fn scrub(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if text[i] != '\\' || i + 1 >= n {
+            out.push(text[i])
+            i += 1
+            continue
+        }
+        let unit = half(text, i)
+        if unit == 0 {
+            out.push(text[i])
+            out.push(text[i + 1])
+            i += 2
+        } else if unit < 0xdc00 && half(text, i + 6) >= 0xdc00 {
+            out.push_bytes(text[i..i + 12])
+            i += 12
+        } else {
+            out.push('?')
+            i += 6
+        }
+    }
+    out
+}
+
+/// The surrogate that is escaped at `i`, or 0 if something else is there.
+priv fn half(text: [u8], i: u64) -> u32 {
+    if i + 6 > text.len() || text[i] != '\\' || text[i + 1] != 'u' { return 0 }
+    let unit: u32 = 0
+    for c in text[i + 2..i + 6] {
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return 0 }
+        unit = unit * 16 + digit.to_u32()
+    }
+    if unit >= 0xd800 && unit < 0xe000 { unit } else { 0 }
+}

@@ -1,0 +1,216 @@
+/// Signing in and out, and the saved environments.
+namespace t3.cli
+
+const NATIVE_TOKEN_STAYS: str = "The native token stays valid until revoked in T3 Code."
+
+@derive(cli.Command)
+priv struct Login {
+    @cli.Command(positional: true, help: "Address of the environment, such as https://host:3773") url: str,
+    @cli.Command(positional: true, help: "Code from `t3 auth pairing create`") pairing_code: str,
+    @cli.Command(default: "auto", help: "What t3b may do; approval codes of the app (AUTO-…) bring their own level") access: Pick<t3.Access>,
+    @cli.Command(value_name: "ALIAS", help: "Name to save it under (default: the environment's label)") name: Option<str>,
+    @cli.Command(default: "t3b", value_name: "NAME", help: "What the environment calls this sign-in") client_name: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct LoginNative {
+    @cli.Command(positional: true, help: "Address of the environment, such as https://host:3773") url: str,
+    @cli.Command(positional: true, help: "Token from `t3 auth pairing create` (not an MCP code)") pairing_token: str,
+    @cli.Command(value_name: "ALIAS", help: "Name to save it under (default: that of the MCP sign-in, or the label)") name: Option<str>,
+    @cli.Command(default: "t3b", value_name: "NAME", help: "What the environment calls this sign-in") client_name: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Logout {
+    @cli.Command(positional: true, help: "Environment to forget (default: --env, or the only one)") alias: Option<str>,
+}
+
+/// The environment and address of a saved sign-in, of either kind.
+priv struct Saved { alias: str, native: bool, environment_id: Option<str>, base_url: str }
+
+priv fn Saved.is_at(s: Saved, environment_id: Option<str>, base_url: str) -> bool {
+    if s.environment_id is .Some(a) && environment_id is .Some(b) { a == b } else { s.base_url == base_url }
+}
+
+priv fn all_saved() -> Vec<Saved> needs { std.sys.Env, std.sys.Fs } fails { t3.credentials.StoreError } {
+    let out: Vec<Saved> = []
+    for (alias, c) in t3.credentials.load()?.entries() { out.push(Saved { alias: alias.clone(), native: false, environment_id: .Some(c.environment_id.clone()), base_url: c.base_url.clone() }) }
+    for (alias, c) in t3.credentials.load_native()?.entries() { out.push(Saved { alias: alias.clone(), native: true, environment_id: c.environment_id.clone(), base_url: c.base_url.clone() }) }
+    out
+}
+
+/// The sign-in saved as `alias` that belongs to another environment.
+priv fn stranger(all: Vec<Saved>, alias: str, environment_id: Option<str>, base_url: str) -> Option<str> {
+    for s in all { if s.alias == alias && !s.is_at(environment_id, base_url) { return .Some(s.base_url.clone()) } }
+    .None
+}
+
+/// Whether `alias` is `base` or `base-2`, `base-3` and so on.
+priv fn is_default(alias: str, base: str) -> bool {
+    if alias == base { return true }
+    if !alias.starts_with("$base-") { return false }
+    let rest: [u8] = alias[base.len() + 1..alias.len()]
+    if rest.len() == 0 { return false }
+    for b in rest { if b < '0' || b > '9' { return false } }
+    true
+}
+
+/// The alias that this environment has already, or else a free one. With `keep_named` an MCP sign-in saved with `--name`
+/// is not replaced: it can be a second one for the same environment, with another level of access.
+priv fn pick_alias(all: Vec<Saved>, base: str, environment_id: Option<str>, base_url: str, keep_named: bool) -> str {
+    for defaults in [true, false] {
+        for s in all {
+            if is_default(s.alias, base) != defaults || !s.is_at(environment_id, base_url) || stranger(all, s.alias, environment_id, base_url).is_some() { continue }
+            let named = !defaults && { let mine = false; for o in all { if !o.native && o.alias == s.alias { mine = true } }; mine }
+            if !keep_named || !named { return s.alias.clone() }
+        }
+    }
+    if stranger(all, base, environment_id, base_url).is_none() { return base.clone() }
+    let n: u64 = 2
+    while stranger(all, "$base-$n", environment_id, base_url).is_some() { n += 1 }
+    "$base-$n"
+}
+
+priv fn refused(e: t3.Error, url: str) -> Stop { if e is .Auth(why) { stop("auth: $why") } else { stop("cannot sign in at $url: ${e.message()}") } }
+
+priv fn note_replaced(alias: str, old: Option<str>) needs { std.sys.Stdio } {
+    if old is .Some(url) { std.sys.Stdio.eprintln("note: replaced saved sign-in for '$alias' ($url).") }
+}
+
+priv fn login(a: Login) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Stop } {
+    let (c, label) = try {
+        let c = t3.pair(a.url, a.pairing_code, access: a.access.value.clone(), client_name: a.client_name.clone())?
+        let label = t3.fetch_descriptor(c.base_url)?.label
+        (c, label)
+    } catch { e => fail refused(e, a.url) }
+    try {
+        let all = all_saved()?
+        let env = Option<str>.Some(c.environment_id.clone())
+        let alias: str = if a.name is .Some(n) { n.clone() } else { pick_alias(all, t3.credentials.default_alias(label, c.base_url), env, c.base_url, true) }
+        let old = stranger(all, alias, env, c.base_url)
+        let path = t3.credentials.update(alias, .Some(c.clone()))?
+        note_replaced(alias, old)
+        if a.json {
+            let o = std.json.object()
+            o.push("alias", .Str(alias))
+            o.push("path", .Str(path))
+            describe(mut o, c)
+            say_json(o.finish())?
+        } else {
+            say("Signed in to $alias (${c.base_url}) as ${c.access.as_str()}, valid until ${day(c.expires_at)}.")?
+        }
+        OK
+    } catch { Stop { message, hint, code } => fail Stop { message, hint, code }, e => fail stored(e) }
+}
+
+/// What `envs --json` tells about a sign-in.
+priv fn describe(mut o: std.json.ObjectBuilder, c: t3.Credentials) needs { std.sys.Clock } {
+    o.push("url", .Str(c.base_url.clone()))
+    o.push("environmentId", .Str(c.environment_id.clone()))
+    o.push("access", .Str(c.access.as_str()))
+    o.push("expiresAt", .Str(std.time.format_rfc3339(c.expires_at)))
+    o.push("expired", .Bool(t3.credentials.is_expired(c.expires_at)))
+}
+
+/// The native surface refuses MCP tokens, so this is a second sign-in, kept under the same alias.
+priv fn login_native(a: LoginNative) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let c = try { t3.sign_in_native(a.url, a.pairing_token, label: a.client_name.clone())? } catch { e => fail refused(e, a.url) }
+    let label = if (try t3.fetch_descriptor(c.base_url)) is .Ok(d) { d.label.clone() } else { "" }
+    try {
+        let all = all_saved()?
+        let alias: str = if a.name is .Some(n) { n.clone() } else { pick_alias(all, t3.credentials.default_alias(label, c.base_url), c.environment_id, c.base_url, false) }
+        let old = stranger(all, alias, c.environment_id, c.base_url)
+        let path = t3.credentials.update_native(alias, .Some(c.clone()))?
+        note_replaced(alias, old)
+        if a.json {
+            let o = std.json.object()
+            o.push("alias", .Str(alias))
+            o.push("path", .Str(path))
+            o.push("url", .Str(c.base_url.clone()))
+            o.push("scopes", std.json.Value.parse(std.json.encode(c.scopes)) ?? .Null)
+            o.push("expiresAt", .Str(std.time.format_rfc3339(c.expires_at)))
+            say_json(o.finish())?
+        } else {
+            say("Signed in natively to $alias (${c.base_url}), valid until ${day(c.expires_at)}.")?
+        }
+        OK
+    } catch { Stop { message, hint, code } => fail Stop { message, hint, code }, e => fail stored(e) }
+}
+
+priv fn logout(a: Logout, env: Option<str>) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let (alias, mine, native) = try {
+        let mcp = t3.credentials.load()?
+        let native = t3.credentials.load_native()?
+        let names: std.Map<str, str> = std.Map.new()
+        for n in native.keys_view() { names.insert(n.clone(), "") }
+        for n in mcp.keys_view() { names.insert(n.clone(), "") }
+        let (chosen, _) = t3.credentials.select(names, if a.alias.is_some() { a.alias.clone() } else { env.clone() })?
+        let _ = t3.credentials.update(chosen, .None)?
+        let _ = t3.credentials.update_native(chosen, .None)?
+        (chosen.clone(), mcp.lookup(chosen), native.contains(chosen))
+    } catch { e => fail stored(e) }
+    let .Some(c) = mine else {
+        say("Forgot $alias. $NATIVE_TOKEN_STAYS")?
+        return OK
+    }
+    let revoked = (try t3.revoke(c.base_url, c.access_token, .Some(c.environment_id.clone()))) is .Ok(true)
+    say(if revoked && native { "Revoked the MCP token and forgot $alias. $NATIVE_TOKEN_STAYS" }
+        else if revoked { "Revoked and forgot $alias." }
+        else if native { "Forgot $alias. Its tokens stay valid until revoked in T3 Code." }
+        else { "Forgot $alias. The token stays valid until revoked in T3 Code." })?
+    OK
+}
+
+priv fn envs(json: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let (mcp, native) = try { (t3.credentials.load()?, t3.credentials.load_native()?) } catch { e => fail stored(e) }
+    let names: Vec<str> = [n.clone() for n in mcp.keys_view()]
+    for n in native.keys_view() { if !names.contains(n) { names.push(n.clone()) } }
+    names.sort()
+    let all = std.json.object()
+    if names.len() == 0 && !json { say("No environment saved. Run `t3b login <url> <pairing-code>`.")? }
+    for n in names {
+        let m = mcp.lookup(n)
+        let s = native.lookup(n)
+        if json {
+            let o = std.json.object()
+            if m is .Some(c) { describe(mut o, c) } else if s is .Some(c) { o.push("url", .Str(c.base_url.clone())) }
+            if s is .Some(c) {
+                let i = std.json.object()
+                i.push("expiresAt", .Str(std.time.format_rfc3339(c.expires_at)))
+                i.push("expired", .Bool(t3.credentials.is_expired(c.expires_at)))
+                o.push("native", i.finish())
+            }
+            all.push(n, o.finish())
+            continue
+        }
+        let ends = if m is .Some(c) { c.expires_at } else if s is .Some(c) { c.expires_at } else { continue }
+        let url: str = if m is .Some(c) { c.base_url.clone() } else if s is .Some(c) { c.base_url.clone() } else { "" }
+        let state: str = if t3.credentials.is_expired(ends) { "EXPIRED" } else { "until ${day(ends)}" }
+        let (access, id): (str, str) = if m is .Some(c) { (c.access.as_str(), c.environment_id.clone()) } else { ("-", "-") }
+        say("$n\t$url\t$access\t$state\t$id\t${if s.is_some() { "native" } else { "-" }}")?
+    }
+    if json { say_json(all.finish())? }
+    OK
+}
+
+/// The sign-in for the commands over MCP.
+priv fn sign_in(env: Option<str>) -> (str, t3.Credentials) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let (alias, c) = try { t3.credentials.select(t3.credentials.load()?, env)? } catch { e => fail stored(e) }
+    if t3.credentials.is_expired(c.expires_at) { fail Stop { message: "the sign-in for '$alias' expired on ${day(c.expires_at)}", hint: LOGIN_HINT } }
+    (alias, c)
+}
+
+priv fn native_sign_in(env: Option<str>) -> (str, t3.NativeCredentials) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Stop } {
+    let all = try { t3.credentials.load_native()? } catch { e => fail stored(e) }
+    let names: Vec<str> = [n.clone() for n in all.keys_view()]
+    names.sort()
+    let listed = std.text.join(names, ", ")
+    if names.len() == 0 { fail Stop { message: "No native sign-in saved.", hint: LOGIN_NATIVE_HINT } }
+    if env.is_none() && names.len() > 1 { fail stop("Several native sign-ins are saved; choose one with --env or PYT3_ENV: $listed") }
+    let alias: str = if env is .Some(e) { e.clone() } else { names[0].clone() }
+    let .Some(c) = all.lookup(alias) else { fail Stop { message: "No native sign-in for '$alias'. Saved native sign-ins: $listed", hint: LOGIN_NATIVE_HINT } }
+    if t3.credentials.is_expired(c.expires_at) { fail Stop { message: "the native sign-in for '$alias' expired on ${day(c.expires_at)}", hint: LOGIN_NATIVE_HINT } }
+    (alias, c)
+}

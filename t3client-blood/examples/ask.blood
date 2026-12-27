@@ -1,0 +1,37 @@
+/// Has an agent do something, and prints its answer: `ask URL PAIRING-CODE PROJECT-ID MESSAGE`.
+namespace t3.examples.ask
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: ask URL PAIRING-CODE PROJECT-ID MESSAGE")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()) } {
+        try {
+            // A code works once. Keep what it gives, for example with `t3.credentials.update`.
+            let me = t3.pair(args[0], args[1], access: t3.Access.Auto)?
+            std.sys.Stdio.write_out("${ask(me, args[2], args[3])?}\n") ?? ()
+            0
+        } catch { e => { std.sys.Stdio.eprintln("error: ${e.message()}"); 1 } }
+    }
+}
+
+priv fn ask(me: t3.Credentials, project: str, message: str) -> str needs { http.Client, std.sys.Clock } fails { t3.Error } {
+    let client = t3.Client.of(me)
+    defer client.close()
+
+    let all = client.call(t3.orchestrator_capabilities(t3.OrchestratorCapabilitiesInput {}))?
+    let model: Option<t3.ModelSelection> = .None
+    for p in all.providers { if model.is_none() && p.can_run_child_task && p.models.len() > 0 { model = .Some(t3.ModelSelection { instance_id: p.provider_instance_id.clone(), model: p.models[0].id.clone() }) } }
+
+    let started = client.call(t3.thread_launch(t3.ThreadLaunchInput { project_id: .Some(project.clone()), title: "Asked by a program", message: .Some(message.clone()), model_selection: model }))?
+    let done = client.wait_for_thread(started.thread_id, run_id: started.run_id)?
+    if done.needs_input { return "The agent waits for an answer or approval." }
+    // The server cuts each text, by default after 500 characters.
+    let read = client.call(t3.thread_read(t3.ThreadReadInput { thread_id: started.thread_id, max_chars_per_item: .Some(20_000) }))?
+    let answer = "(${done.result.status.as_str()} without a word)"
+    for i in read.items { if i.r#type == "assistant_message" && i.text is .Some(t) { answer = t.clone() } }
+    answer
+}

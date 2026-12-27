@@ -1,0 +1,114 @@
+/// Signing in, against [[Fake]], which checks the OAuth flow.
+namespace t3.testing
+
+test "pairing with a plain code" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Fake } {
+        let c = t3.pair("$URL/mcp", "PLAINCODE", access: t3.Access.ReadOnly)?
+        assert c.base_url == URL && c.environment_id == "env-1" && c.access_token == "mcp-token" && c.client_id == "client-1"
+        assert c.scopes == ["orchestration:read", "orchestration:operate"] && c.access is .ReadOnly
+        assert c.expires_at.ns == 2_592_000_000_000_000
+        assert Control.world().decisions == ["{\"_tag\":\"pairing-code\",\"access\":\"read-only\",\"code\":\"PLAINCODE\"}"]
+    }
+}
+
+test "an approval code decides the level itself" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Fake } {
+        assert t3.pair(URL, " auto-23456789abcd ", access: t3.Access.ReadOnly)?.access is .Auto
+        // It goes out in its canonical form.
+        assert Control.world().decisions == ["{\"_tag\":\"pairing-code\",\"access\":\"auto\",\"code\":\"AUTO-23456789ABCD\"}"]
+    }
+}
+
+test "a code that the server refuses" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Fake } {
+        assert (try t3.pair(URL, "WRONG")) is .Err(.Auth(why)) && why.contains("That code is not valid")
+    }
+}
+
+test "the forms of approval codes" {
+    assert t3.parse_approval_code("AUTO-23456789ABCD") == .Some((t3.Access.Auto, "AUTO-23456789ABCD"))
+    assert t3.parse_approval_code(" full-23456789abcd") == .Some((t3.Access.FullAccess, "FULL-23456789ABCD"))
+    assert t3.parse_approval_code("SUPERVISED-23456789ABCD") == .Some((t3.Access.ApprovalRequired, "SUPERVISED-23456789ABCD"))
+    // Too short, letters that codes do not have, a plain code, and text that is no ASCII.
+    for code in ["AUTO-1111", "AUTO-0123456789AB", "23456789ABCD", "", "-", "AUTO-ééééééé"] { assert t3.parse_approval_code(code).is_none() }
+}
+
+test "revoking" {
+    provide { std.sys.Clock.Test, Fake } {
+        assert t3.revoke(URL, "mcp-token", .Some("env-1"))?
+        assert Control.world().revoked == ["mcp-token"]
+    }
+    provide { std.sys.Clock.Test, Fake } {
+        Control.set(World { revocation: false })
+        assert !t3.revoke(URL, "mcp-token")?
+    }
+    provide { std.sys.Clock.Test, Fake } {
+        assert (try t3.revoke(URL, "mcp-token", .Some("other-env"))) is .Err(.Auth(why)) && why.contains("answered as environment")
+        assert Control.world().revoked.len() == 0
+    }
+}
+
+test "the native sign-in trades the pairing token" {
+    provide { std.sys.Clock.Test, Fake } {
+        let c = t3.sign_in_native("$URL/", " GOOD ", label: "me & you")?
+        assert c.base_url == URL && c.access_token == "bearer-1" && c.scopes == ["a", "b"] && c.environment_id == .Some("env-1")
+        let seen = Control.world().seen
+        let body = seen[seen.len() - 1].body
+        assert form(body, "subject_token_type") == "urn:t3:params:oauth:token-type:environment-bootstrap" && form(body, "client_label") == "me & you"
+        assert (try t3.sign_in_native(URL, "USED")) is .Err(.Auth(why)) && why.contains("refused")
+    }
+}
+
+test "the URL of a socket has a fresh ticket" {
+    provide { std.sys.Clock.Test, Fake } {
+        assert t3.websocket_url("https://t3.test", "bearer-1")? == "wss://t3.test/ws?orchestrationProtocol=2&wsTicket=t%2F1%2B"
+        let seen = Control.world().seen
+        assert seen[0].header("authorization") == .Some("Bearer bearer-1") && seen[0].header("x-t3-orchestration-protocol") == .Some("2")
+        Control.set(World { ticket_status: 401 })
+        assert (try t3.websocket_url(URL, "mcp-token")) is .Err(.Auth(why)) && why.contains("native credential") && !why.contains("mcp-token")
+    }
+}
+
+test "the scheme of an address may be written in any way" {
+    provide { std.sys.Clock.Test, Fake } {
+        assert t3.sign_in_native("HTTPS://t3.test/", "GOOD")?.base_url == "https://t3.test"
+        assert t3.websocket_url("Https://t3.test", "bearer-1")?.starts_with("wss://t3.test/ws?")
+    }
+    assert t3.origin("HTTP://t3.test/mcp") == URL && t3.origin("$URL/mcp//") == URL
+    for odd in ["", "/", "t3.test", "/mcp"] { let _ = t3.origin(odd) }
+}
+
+test "nothing secret goes out unencrypted if the address is https" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Fake } {
+        // As behind a proxy that does not tell the server about TLS.
+        assert (try t3.pair("https://t3.test", "PLAINCODE")) is .Err(.Auth(why)) && why.contains("X-Forwarded-Proto")
+        assert (try t3.revoke("https://t3.test", "mcp-token")) is .Err(.Auth(_))
+        for s in Control.world().seen { assert s.method == "GET" }
+    }
+}
+
+test "a sign-in at an address that does not answer" {
+    provide { std.sys.Clock.Test, Fake } {
+        fault(Fault { when: "http", times: 1000, how: .Refuse })
+        assert (try t3.sign_in_native(URL, "GOOD")) is .Err(.Connection(_))
+        assert (try t3.websocket_url(URL, "token")) is .Err(.Connection(_))
+    }
+}
+
+test "no error quotes a token" {
+    for body in ["<html>secret</html>", "{\"access_token\":\"SUPER-SECRET\",\"expires_in\":\"not-a-number\"}", "{\"access_token\":\"SUPER-SECRET\"}"] {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Fake } {
+            Control.set(World { bad_token: body.clone() })
+            assert (try t3.pair(URL, "PLAINCODE")) is .Err(.Protocol(why)) && !std.text.lower(why).contains("secret")
+            assert (try t3.sign_in_native(URL, "GOOD")) is .Err(.Protocol(why)) && !std.text.lower(why).contains("secret")
+            assert (try t3.websocket_url(URL, "GOOD")) is .Err(.Protocol(why)) && !std.text.lower(why).contains("secret")
+        }
+    }
+}
+
+test "an environment tells what it can do" {
+    provide { std.sys.Clock.Test, Fake } {
+        let d = t3.fetch_descriptor(URL)?
+        assert d.supports("mcpApprovalCodes") && !d.supports("timeTravel") && d.platform.os == "linux"
+    }
+}
