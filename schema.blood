@@ -84,6 +84,67 @@ impl std.Json for ProviderOptionSelection {
     fn absent() -> ProviderOptionSelection fails { std.json.Bad } { fail t3.wire.missing("ProviderOptionSelection") }
 }
 
+/// A tool as the server lists it.
+@derive(std.Eq)
+pub struct ToolInfo {
+    pub name: str
+    pub title: Option<str> = .None
+    pub description: Option<str> = .None
+    pub input_schema: std.json.Value
+    pub output_schema: Option<std.json.Value> = .None
+    pub annotations: Option<ToolInfoAnnotations> = .None
+    /// Members that this version does not know.
+    pub extra: Vec<(str, std.json.Value)> = Vec.new()
+}
+
+impl std.Json for ToolInfo {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let first = true
+        std.json.put(mut out, mut at, "{")
+        t3.wire.field(mut out, mut at, mut first, "name", x.name)
+        t3.wire.field(mut out, mut at, mut first, "title", x.title)
+        t3.wire.field(mut out, mut at, mut first, "description", x.description)
+        t3.wire.field(mut out, mut at, mut first, "inputSchema", x.input_schema)
+        t3.wire.field(mut out, mut at, mut first, "outputSchema", x.output_schema)
+        t3.wire.field(mut out, mut at, mut first, "annotations", x.annotations)
+        t3.wire.extra(mut out, mut at, mut first, x.extra)
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> ToolInfo fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> ToolInfo fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let end = start
+        std.json.skip_value(bytes, mut end)?
+        let raw = bytes[start..end]
+        let p = std.json.Pull.new(raw)
+        let f_name: Option<str> = .None
+        let f_title: Option<str> = .None
+        let f_description: Option<str> = .None
+        let f_input_schema: Option<std.json.Value> = .None
+        let f_output_schema: Option<std.json.Value> = .None
+        let f_annotations: Option<ToolInfoAnnotations> = .None
+        let extra: Vec<(str, std.json.Value)> = Vec.new()
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if std.json.key_eq(k, "name") { f_name = .Some(p.decode<str>()?) }
+            else if std.json.key_eq(k, "title") { f_title = p.decode<Option<str>>()? }
+            else if std.json.key_eq(k, "description") { f_description = p.decode<Option<str>>()? }
+            else if std.json.key_eq(k, "inputSchema") { f_input_schema = .Some(p.decode<std.json.Value>()?) }
+            else if std.json.key_eq(k, "outputSchema") { f_output_schema = p.decode<Option<std.json.Value>>()? }
+            else if std.json.key_eq(k, "annotations") { f_annotations = p.decode<Option<ToolInfoAnnotations>>()? }
+            else {
+                let name = std.json.key_str(k)?
+                extra.push((name, p.decode<std.json.Value>()?))
+            }
+        }
+        let .Some(v_name) = move f_name else { fail t3.wire.missing("name") }
+        let .Some(v_input_schema) = move f_input_schema else { fail t3.wire.missing("inputSchema") }
+        at = end
+        ToolInfo { name: move v_name, title: move f_title, description: move f_description, input_schema: move v_input_schema, output_schema: move f_output_schema, annotations: move f_annotations, extra: move extra }
+    }
+    fn absent() -> ToolInfo fails { std.json.Bad } { fail t3.wire.missing("ToolInfo") }
+}
+
 @derive(std.Eq)
 pub struct CiLogsInput {
     pub environment_id: Option<str> = .None
@@ -7348,6 +7409,56 @@ impl std.Json for WritePullRequestGuidesOutput {
         WritePullRequestGuidesOutput { guides: move v_guides, extra: move extra }
     }
     fn absent() -> WritePullRequestGuidesOutput fails { std.json.Bad } { fail t3.wire.missing("WritePullRequestGuidesOutput") }
+}
+
+@derive(std.Eq)
+pub struct ToolInfoAnnotations {
+    pub read_only_hint: Option<bool> = .None
+    pub destructive_hint: Option<bool> = .None
+    pub idempotent_hint: Option<bool> = .None
+    pub open_world_hint: Option<bool> = .None
+    /// Members that this version does not know.
+    pub extra: Vec<(str, std.json.Value)> = Vec.new()
+}
+
+impl std.Json for ToolInfoAnnotations {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let first = true
+        std.json.put(mut out, mut at, "{")
+        t3.wire.field(mut out, mut at, mut first, "readOnlyHint", x.read_only_hint)
+        t3.wire.field(mut out, mut at, mut first, "destructiveHint", x.destructive_hint)
+        t3.wire.field(mut out, mut at, mut first, "idempotentHint", x.idempotent_hint)
+        t3.wire.field(mut out, mut at, mut first, "openWorldHint", x.open_world_hint)
+        t3.wire.extra(mut out, mut at, mut first, x.extra)
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> ToolInfoAnnotations fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> ToolInfoAnnotations fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let end = start
+        std.json.skip_value(bytes, mut end)?
+        let raw = bytes[start..end]
+        let p = std.json.Pull.new(raw)
+        let f_read_only_hint: Option<bool> = .None
+        let f_destructive_hint: Option<bool> = .None
+        let f_idempotent_hint: Option<bool> = .None
+        let f_open_world_hint: Option<bool> = .None
+        let extra: Vec<(str, std.json.Value)> = Vec.new()
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            if std.json.key_eq(k, "readOnlyHint") { f_read_only_hint = p.decode<Option<bool>>()? }
+            else if std.json.key_eq(k, "destructiveHint") { f_destructive_hint = p.decode<Option<bool>>()? }
+            else if std.json.key_eq(k, "idempotentHint") { f_idempotent_hint = p.decode<Option<bool>>()? }
+            else if std.json.key_eq(k, "openWorldHint") { f_open_world_hint = p.decode<Option<bool>>()? }
+            else {
+                let name = std.json.key_str(k)?
+                extra.push((name, p.decode<std.json.Value>()?))
+            }
+        }
+        at = end
+        ToolInfoAnnotations { read_only_hint: move f_read_only_hint, destructive_hint: move f_destructive_hint, idempotent_hint: move f_idempotent_hint, open_world_hint: move f_open_world_hint, extra: move extra }
+    }
+    fn absent() -> ToolInfoAnnotations fails { std.json.Bad } { fail t3.wire.missing("ToolInfoAnnotations") }
 }
 
 @derive(std.Eq)

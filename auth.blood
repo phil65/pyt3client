@@ -130,10 +130,20 @@ pub fn check_environment(address: str, id: str) needs { http.Client } fails { Er
     if found.environment_id != id { fail .Auth("$address answered as environment '${found.environment_id}', expected '$id'") }
 }
 
+/// Where to sign in. A server derives these addresses from its own view of the request, so a proxy that ends TLS without
+/// `X-Forwarded-Proto` makes them `http`; codes and tokens must not go there.
 priv fn metadata(base: str) -> Metadata needs { http.Client } fails { Error } {
     let r = get("T3 Code request", "$base/.well-known/oauth-authorization-server")?
     if r.status != 200 { fail .Http { what: "the environment does not offer MCP sign-in", status: r.status, body: text_of(r) } }
-    read<Metadata>("authorization server metadata", r)?
+    let m = read<Metadata>("authorization server metadata", r)?
+    let all: Vec<str> = [m.registration_endpoint.clone(), m.token_endpoint.clone()]
+    if m.revocation_endpoint is .Some(r) { all.push(r.clone()) }
+    for to in all {
+        if base.starts_with("https:") && !to.starts_with("https:") {
+            fail .Auth("$base names $to for signing in, which is not encrypted; does its proxy send X-Forwarded-Proto?")
+        }
+    }
+    m
 }
 
 /// Why the server refused: `/oauth/mcp/register` and `/token` answer `{"error", "error_description"}`, `/decision`

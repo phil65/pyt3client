@@ -175,6 +175,17 @@ priv fn explain(e: t3.Error, alias: str, url: str, hint: str) -> Stop {
     }
 }
 
+/// The roots of trust for https and wss: those in the file `$SSL_CERT_FILE`, such as a private CA, or else the system's.
+priv layer Roots(file: str): std.sys.TlsRoots needs { std.sys.TlsRoots, std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if file == "" { return std.sys.TlsRoots.system_roots()? }
+        .Pem { bytes: std.bytes.Bytes.from_vec(std.sys.Fs.read(file)?) }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()), t3.Sockets.Live } { run() }
+    let file = std.sys.Env.var("SSL_CERT_FILE") ?? ""
+    provide { Roots(file) } {
+        provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()), t3.Sockets.Live } { run() }
+    }
 }

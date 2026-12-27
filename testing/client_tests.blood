@@ -312,3 +312,17 @@ test "waiting at a wrong address fails at once" {
         assert Control.world().seen.len() == 1
     }
 }
+
+test "a server that does not say goodbye does not hold anyone up" {
+    provide { std.sys.Clock.Test, Fake } {
+        answer("t3_thread_list", ok("{\"projectId\":null,\"currentThreadId\":null,\"threads\":[],\"nextCursor\":null,\"total\":0}"))
+        let c = client()
+        let _ = c.call(t3.thread_list(t3.ThreadListInput {}))?
+        fault(Fault { when: "DELETE", how: .TimeOut })
+        c.close()
+        // Without a session there is nothing to end.
+        let n = Control.world().seen.len()
+        c.close()
+        assert Control.world().seen.len() == n
+    }
+}

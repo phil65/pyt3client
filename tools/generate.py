@@ -438,8 +438,18 @@ TOOLS = SNAPSHOT["tools"]
 NATIVE = json.loads((ROOT / "schema/native.json").read_text())
 
 
+HINT = {"type": "boolean"}
+# A tool as `tools/list` gives it (MCP 2025-06-18, `Tool` and `ToolAnnotations`).
+TOOL_INFO = {
+    "type": "object", "additionalProperties": True, "description": "A tool as the server lists it.", "required": ["name", "inputSchema"], "properties": {
+        "name": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string"}, "inputSchema": {}, "outputSchema": {},
+        "annotations": {"type": "object", "additionalProperties": True, "properties": {k: HINT for k in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")}},
+    },
+}
+
+
 def tool_roots() -> dict[str, dict]:
-    out = {}
+    out = {"ToolInfo": TOOL_INFO}
     for t in TOOLS:
         out[base(t["name"]) + "Input"] = patch(t["inputSchema"])
         if t.get("outputSchema"):

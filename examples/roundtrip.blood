@@ -8,6 +8,7 @@ priv fn convert(name: str, json: str) -> str fails { std.json.Bad } {
     match name {
         "ModelSelection" => again<t3.ModelSelection>(json)?,
         "ProviderOptionSelection" => again<t3.ProviderOptionSelection>(json)?,
+        "ToolInfo" => again<t3.ToolInfo>(json)?,
         "CiLogsInput" => again<t3.CiLogsInput>(json)?,
         "CiLogsOutput" => again<t3.CiLogsOutput>(json)?,
         "CiRerunInput" => again<t3.CiRerunInput>(json)?,
@@ -137,6 +138,7 @@ priv fn convert(name: str, json: str) -> str fails { std.json.Bad } {
         "WatchPullRequestOutput" => again<t3.WatchPullRequestOutput>(json)?,
         "WritePullRequestGuidesInput" => again<t3.WritePullRequestGuidesInput>(json)?,
         "WritePullRequestGuidesOutput" => again<t3.WritePullRequestGuidesOutput>(json)?,
+        "ToolInfoAnnotations" => again<t3.ToolInfoAnnotations>(json)?,
         "CiLogsOutputChecksItem" => again<t3.CiLogsOutputChecksItem>(json)?,
         "CiRerunOutputChecksItem" => again<t3.CiRerunOutputChecksItem>(json)?,
         "CommentOnIssueInputAudience" => again<t3.CommentOnIssueInputAudience>(json)?,

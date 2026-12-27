@@ -1,0 +1,141 @@
+/// Checks this library against a real T3 Code server, `$T3_URL`, whose tools it signs in to with `$T3_PAIRING_CODE` and
+/// whose native RPC with `$T3_PAIRING_TOKEN` (both from `t3 auth pairing create`, and each works once). It creates a
+/// project for the folder `$T3_PROJECT` and deletes it again, so never let it at a server that you use; see AGENTS.md.
+///
+/// The turns of an agent run on the provider `claudeAgent` if that can run.
+namespace t3.examples.live
+
+priv fn var(name: str) -> str needs { std.sys.Env, std.sys.Stdio } {
+    let v = std.sys.Env.var(name) ?? ""
+    if v == "" { std.sys.Stdio.eprintln("set $$$name") }
+    v
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()), t3.Sockets.Live } {
+        try { live(var("T3_URL"), var("T3_PAIRING_CODE"), var("T3_PAIRING_TOKEN"), var("T3_PROJECT"))?; 0 } catch { e => { std.sys.Stdio.eprintln("error: ${e.message()}"); 1 } }
+    }
+}
+
+priv fn want(is: bool, what: str) fails { t3.Error } { if !is { fail .Protocol(what.clone()) } }
+
+priv fn ok(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("ok: $what") }
+
+priv fn live(url: str, code: str, pairing_token: str, folder: str) needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let me = t3.pair(url, code, access: t3.Access.FullAccess, client_name: "t3client-blood live check")?
+    let who = t3.fetch_descriptor(me.base_url)?
+    assert who.environment_id == me.environment_id && me.access is .FullAccess && me.scopes.contains("orchestration:operate")
+    ok("signed in to ${who.label}, T3 Code ${who.server_version}")
+    assert (try t3.pair(url, code)) is .Err(.Auth(_))
+    ok("a code works once")
+
+    let c = t3.Client.of(me)
+    let there: Vec<str> = [t.name.clone() for t in c.list_tools()?]
+    let missing: Vec<str> = [k.name.clone() for k in t3.known_tools() if !there.contains(k.name)]
+    want(missing.len() == 0, "the server lacks ${std.text.join(missing, ", ")}")?
+    ok("the server has all ${t3.known_tools().len()} tools")
+
+    assert (try c.call(t3.thread_read(t3.ThreadReadInput { thread_id: t3.uuid()? }))) is .Err(.Tool { code, .. }) && code == "thread_not_found"
+    assert (try c.call_raw("t3_no_such_tool", std.json.object().finish())) is .Err(e) && (e is .Mcp || e is .Tool)
+    ok("refusals have their code")
+
+    let all = c.call(t3.orchestrator_capabilities(t3.OrchestratorCapabilitiesInput {}))?
+    assert all.runtime_mode is .FullAccess
+    let model: Option<t3.ModelSelection> = .None
+    for p in all.providers { if p.provider_instance_id == "claudeAgent" && p.can_run_child_task && p.models.len() > 0 { model = .Some(t3.ModelSelection { instance_id: p.provider_instance_id.clone(), model: p.models[0].id.clone() }) } }
+    let project = c.call(t3.project_create(t3.ProjectCreateInput { title: "t3client-blood live check", workspace_root: .Some(folder.clone()) }))?
+    // The project goes whatever comes.
+    let done: Result<(), t3.Error> = try with_project(mut c, project.id, model, url, pairing_token, me)
+    let _ = c.call(t3.project_delete(t3.ProjectDeleteInput { project_id: project.id, force: .Some(true) }))?
+    done?
+    assert t3.revoke(me.base_url, me.access_token, .Some(me.environment_id.clone()))?
+    let again = t3.Client.of(me)
+    assert (try again.list_tools()) is .Err(.Auth(_))
+    ok("a revoked token is worth nothing")
+    c.close()
+}
+
+priv fn with_project(mut c: t3.Client, project: str, model: Option<t3.ModelSelection>, url: str, pairing_token: str, me: t3.Credentials) needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let .Some(model) = model else {
+        ok("no agent can run here, so no threads")
+        return
+    }
+    let idle = c.call(t3.thread_launch(t3.ThreadLaunchInput { project_id: .Some(project.clone()), title: "idle", model_selection: .Some(model.clone()) }))?
+    assert idle.run_id.is_none() && idle.project_id == project
+    let listed = c.call(t3.thread_list(t3.ThreadListInput { project_id: .Some(project.clone()) }))?
+    assert listed.threads.len() == 1 && listed.threads[0].thread_id == idle.thread_id
+    assert c.call(t3.thread_update(t3.ThreadUpdateInput { thread_id: .Some(idle.thread_id.clone()), action: .Rename, title: .Some("renamed") }))?.title == "renamed"
+    let read = c.call(t3.thread_read(t3.ThreadReadInput { thread_id: idle.thread_id.clone() }))?
+    assert read.thread.title == "renamed" && read.thread.creation_source == .Some(.Mcp) && read.thread.created_by == .Some(.Agent)
+    let w = c.wait_for_thread(idle.thread_id, timeout_ms: .Some(5_000))?
+    assert w.result.status is .Idle && !w.result.timed_out && !w.needs_input
+    ok("an idle thread")
+
+    // More than this client may.
+    let limited = t3.Client.of(me, mode_limit: .Some((t3.RuntimeMode.ApprovalRequired, t3.InteractionMode.Default)))
+    assert limited.call(t3.orchestrator_capabilities(t3.OrchestratorCapabilitiesInput {}))?.runtime_mode is .ApprovalRequired
+    limited.close()
+    ok("the mode limit")
+
+    let native = t3.native.Client.of(t3.sign_in_native(url, pairing_token, label: "t3client-blood live check")?)?
+    defer native.close()
+    let _ = native.server_config()?
+    let shell = native.subscribe_shell(completion_marker: true)?
+    assert native.next(shell)? is .Some(.Snapshot(s)) && s.snapshot.event_log_id.is_some()
+    // The server may send the snapshot again before it has caught up.
+    loop {
+        let item = native.next(shell)?
+        if item is .Some(.Synchronized(_)) { break }
+        want(item.is_some(), "the shell's stream ended")?
+    }
+    native.leave(shell)
+    ok("the shell")
+
+    let t = idle.thread_id.clone()
+    let stream = native.subscribe_thread(t, completion_marker: true)?
+    let last: i64 = 0
+    let snapshot = native.next(stream)?
+    if snapshot is .Some(.Snapshot(s)) { last = s.snapshot_sequence } else { want(false, "no snapshot first")? }
+    let marker = native.next(stream)?
+    let log_id: Option<str> = if marker is .Some(.Synchronized(m)) { m.event_log_id.clone() } else { .None }
+    let _ = native.send_message(t, "Reply with exactly the word PONG and nothing else. Do not use tools.")?
+    let text = ""
+    let ended = false
+    while !ended {
+        let item = native.next_within(stream, 180_000)?
+        let .Item(.Event(e)) = item else { want(item is .Item(_), "the stream ended")?; continue }
+        last = e.sequence
+        if e.event.turn_item()? is .Some(i) && i.r#type == "assistant_message" { text = i.text ?? "" }
+        if e.event.run()? is .Some(r) && (r.status == "completed" || r.status == "failed") { ended = true }
+    }
+    want(text.contains("PONG"), "the agent said: $text")?
+    native.leave(stream)
+    ok("a turn, live")
+
+    // From where that ended, without a snapshot.
+    let more = native.subscribe_thread(t, after_sequence: .Some(last), event_log_id: log_id, completion_marker: true)?
+    let sent = c.call(t3.thread_send(t3.ThreadSendInput { thread_id: t.clone(), message: "Now reply with exactly the word PING and nothing else." }))?
+    let first = native.next(more)?
+    assert first is .Some(.Synchronized(_)) || (first is .Some(.Event(e)) && e.sequence > last)
+    native.leave(more)
+    ok("resuming")
+
+    let second = c.wait_for_thread(t, run_id: .Some(sent.run_id.clone()), timeout_ms: .Some(180_000))?
+    want(second.result.status is .Completed, "it ended as ${second.result.status.as_str()}")?
+    let after = c.call(t3.thread_read(t3.ThreadReadInput { thread_id: t.clone() }))?
+    let said = ""
+    for i in after.items { if i.r#type == "assistant_message" { said = i.text ?? "" } }
+    want(said.contains("PING"), "the agent said: $said")?
+    ok("a turn over MCP")
+
+    let group = t3.native.ThreadGroup { id: "blood-live", name: "live" }
+    let _ = native.set_thread_group(t, .Some(group), .Clear)?
+    assert (try native.set_thread_group(t, .None, .Clear)) is .Err(.Rpc)
+    let _ = native.set_thread_group(t, .None)?
+    assert native.linked_environments()?.len() == native.list_links()?.len()
+    let _ = native.handoff_options(t)?
+    let _ = native.visit_thread(t)?
+    let (made, _) = native.create_thread(t3.native.NewThread { project_id: project.clone(), title: "native", model_selection: model.clone() })?
+    assert c.call(t3.thread_read(t3.ThreadReadInput { thread_id: made }))?.thread.title == "native"
+    ok("groups, links, moves and new threads")
+}

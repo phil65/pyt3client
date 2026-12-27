@@ -53,27 +53,6 @@ pub struct Client {
     priv next: u64
 }
 
-/// A tool as the server lists it.
-@derive(std.Eq, std.Json)
-@std.Json(rename_all: "camelCase")
-pub struct ToolInfo {
-    pub name: str
-    pub title: Option<str> = .None
-    pub description: Option<str> = .None
-    pub input_schema: std.json.Value
-    pub output_schema: Option<std.json.Value> = .None
-    pub annotations: Option<ToolAnnotations> = .None
-}
-
-@derive(std.Eq, std.Json, Copy)
-@std.Json(rename_all: "camelCase")
-pub struct ToolAnnotations {
-    pub read_only_hint: Option<bool> = .None
-    pub destructive_hint: Option<bool> = .None
-    pub idempotent_hint: Option<bool> = .None
-    pub open_world_hint: Option<bool> = .None
-}
-
 /// Whether a read-only sign-in may call it.
 pub fn ToolInfo.is_read_only(t: ToolInfo) -> bool { t.annotations is .Some(a) && a.read_only_hint == .Some(true) }
 

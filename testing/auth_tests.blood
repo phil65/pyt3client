@@ -78,6 +78,15 @@ test "the scheme of an address may be written in any way" {
     for odd in ["", "/", "t3.test", "/mcp"] { let _ = t3.origin(odd) }
 }
 
+test "nothing secret goes out unencrypted if the address is https" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Fake } {
+        // As behind a proxy that does not tell the server about TLS.
+        assert (try t3.pair("https://t3.test", "PLAINCODE")) is .Err(.Auth(why)) && why.contains("X-Forwarded-Proto")
+        assert (try t3.revoke("https://t3.test", "mcp-token")) is .Err(.Auth(_))
+        for s in Control.world().seen { assert s.method == "GET" }
+    }
+}
+
 test "a sign-in at an address that does not answer" {
     provide { std.sys.Clock.Test, Fake } {
         fault(Fault { when: "http", times: 1000, how: .Refuse })
