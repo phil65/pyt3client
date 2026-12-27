@@ -1,0 +1,61 @@
+[build-system]
+requires = ["maturin>=1.10,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "t3client-rs"
+description = "Async Python bindings for t3client, a typed client for T3 Code environments"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dynamic = ["version"]
+dependencies = []
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/phil65/t3client-rs"
+Repository = "https://github.com/phil65/t3client-rs"
+Issues = "https://github.com/phil65/t3client-rs/issues"
+
+[dependency-groups]
+dev = ["aiohttp>=3.13", "pyright>=1.1", "pytest>=9.0", "pytest-asyncio>=0.25", "ruff>=0.14"]
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
+python-source = "python"
+module-name = "t3client_rs._t3client_rs"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.pyright]
+include = ["python", "tests"]
+typeCheckingMode = "strict"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.format]
+preview = true
+exclude = ["tools.py"]  # Generated
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "PT", "PTH", "PYI", "RUF", "SIM", "UP", "W"]
+ignore = ["PYI021"]  # The stub has the documentation that editors show
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+lines-after-imports = 2
