@@ -474,10 +474,13 @@ class T3NativeClient:
         off (before T3 Code 0.1.16-nightly.6030: unless the Linked environments beta is on).
 
         Args:
-            url: Where the peer answers: an https, Tailscale, LAN or loopback base URL.
+            url: Where the peer answers: an https, Tailscale or loopback base URL, or plain
+                http at a private IPv4 address (10.x, 172.16-31.x, 192.168.x; not a host
+                name). Plain http sends the pairing code and the link's token unencrypted.
             pairing_code: The one-time pairing code from the peer.
             access: The most the link may do there.
-            alternate_urls: More addresses of the same peer, tried after `url`.
+            alternate_urls: More addresses of the same peer. If any address is encrypted,
+                plain http ones are left out, `url` included.
             expected_environment_id: Skip addresses that answer as another environment.
             expected_label: What to call the peer while it cannot be reached.
 

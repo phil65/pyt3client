@@ -102,6 +102,8 @@ class Run(_Open):
     status: str
     """`preparing`, `queued`, `starting`, `running`, `waiting`, `completed`,
     `interrupted`, `failed`, `cancelled` or `rolled_back`."""
+    permission_denied: bool | None = None
+    """Set when the run ended on tool calls the provider blocked without asking the user."""
 
 
 class RuntimeRequest(_Open):
@@ -316,6 +318,12 @@ class ThreadShell(_Open):
     active_run_id: str | None = None
     latest_run_id: str | None = None
     activity_run_status: str | None = None
+    latest_run_permission_denied: bool | None = None
+    """Set when the latest run ended on tool calls the provider blocked itself."""
+    latest_run_quiet: bool | None = None
+    """Set when the latest run is a completed scheduled run without a reply."""
+    last_result_at: str | None = None
+    """While `latest_run_quiet`: when the last result before the quiet runs came in."""
     last_error: str | None = None
     pending_runtime_request: PendingRuntimeRequestSummary | None = None
     latest_visible_message: LatestVisibleMessageSummary | None = None
@@ -385,6 +393,9 @@ class ShellThreadRemoved(_Open):
     sequence: int
     location: Literal["active", "archive"]
     thread_id: str
+    deleted: bool | None = None
+    """Set when the thread was deleted; `None` when it was archived, and from servers
+    before 0.1.19-nightly that do not tell the two apart."""
 
 
 class ShellSynchronized(_Open):

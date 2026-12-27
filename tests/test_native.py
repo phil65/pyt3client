@@ -362,6 +362,36 @@ async def test_resume_names_the_event_log_and_asks_for_the_marker() -> None:
     ]
 
 
+def test_shell_tells_deleted_threads_and_blocked_runs_apart() -> None:
+    from pyt3client.native import ShellThreadRemoved, ShellThreadUpdated, parse_shell_stream_item
+
+    removed = {"kind": "thread.removed", "sequence": 3, "location": "active", "threadId": "t1"}
+    archived = parse_shell_stream_item(removed)
+    assert isinstance(archived, ShellThreadRemoved)
+    assert archived.deleted is None
+    deleted = parse_shell_stream_item({**removed, "deleted": True})
+    assert isinstance(deleted, ShellThreadRemoved)
+    assert deleted.deleted is True
+
+    updated = parse_shell_stream_item({
+        "kind": "thread.updated",
+        "sequence": 4,
+        "location": "active",
+        "thread": {
+            "id": "t1",
+            "projectId": "p1",
+            "title": "x",
+            "latestRunPermissionDenied": True,
+            "latestRunQuiet": True,
+            "lastResultAt": "2026-12-27T00:00:00.000Z",
+        },
+    })
+    assert isinstance(updated, ShellThreadUpdated)
+    assert updated.thread.latest_run_permission_denied is True
+    assert updated.thread.latest_run_quiet is True
+    assert updated.thread.last_result_at == "2026-12-27T00:00:00.000Z"
+
+
 def test_unknown_stream_kinds_are_kept() -> None:
     from pyt3client.native import parse_shell_stream_item, parse_stream_item
 
