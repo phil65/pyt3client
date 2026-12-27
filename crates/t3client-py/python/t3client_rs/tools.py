@@ -13,6 +13,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from t3client_rs._tool import ToolSpec
 
+
 type Number = float | Literal["Infinity", "-Infinity", "NaN"]
 """A JSON number; the server encodes the non-finite ones as strings."""
 

@@ -3,6 +3,7 @@ members = [
     "crates/t3client",
     "crates/t3client-cli",
     "crates/t3client-codegen",
+    "crates/t3client-py",
     "crates/t3client-testing",
 ]
 resolver = "3"

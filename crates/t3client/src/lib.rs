@@ -42,7 +42,9 @@ pub use auth::{
     DEFAULT_CLIENT_NAME, PairOptions, fetch_descriptor, pair, pair_with, parse_approval_code,
     revoke,
 };
-pub use client::{DEFAULT_TIMEOUT, RetryPolicy, T3Client, T3ClientBuilder, WaitOptions};
+pub use client::{
+    DEFAULT_CLOSE_TIMEOUT, DEFAULT_TIMEOUT, RetryPolicy, T3Client, T3ClientBuilder, WaitOptions,
+};
 pub use credentials::CredentialStore;
 pub use error::{Error, Result, failure_code};
 pub use mcp::{CallToolResult, ContentBlock, PROTOCOL_VERSION, ToolAnnotations, ToolInfo};

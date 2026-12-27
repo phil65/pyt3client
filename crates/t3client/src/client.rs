@@ -26,6 +26,9 @@ use crate::tool::{ToolSpec, model_mismatch};
 /// Default HTTP timeout of a tool call.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Default upper bound on the farewell of [`T3Client::close`].
+pub const DEFAULT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Longest single `t3_thread_wait` call `wait_for_thread` makes.
 ///
 /// Matches the upstream CLI's 15 s slice (`WAIT_SLICE_MS` in `apps/server/src/cli/thread.ts`), so
@@ -92,7 +95,8 @@ impl T3ClientBuilder {
         self
     }
 
-    /// Upper bound on the best-effort `DELETE /mcp` that [`T3Client::close`] sends (default 2 s).
+    /// Upper bound on the best-effort `DELETE /mcp` that [`T3Client::close`] sends
+    /// ([`DEFAULT_CLOSE_TIMEOUT`] when not set).
     pub fn close_timeout(mut self, timeout: Duration) -> Self {
         self.close_timeout = timeout;
         self
@@ -214,7 +218,7 @@ impl T3Client {
             mode_limit: None,
             client_name: DEFAULT_CLIENT_NAME.to_owned(),
             timeout: DEFAULT_TIMEOUT,
-            close_timeout: Duration::from_secs(2),
+            close_timeout: DEFAULT_CLOSE_TIMEOUT,
             retry: RetryPolicy::default(),
             http_client: None,
             environment_id: None,

@@ -15,7 +15,7 @@ pub fn render(model: &Model) -> String {
          \"\"\"\n\n\
          # ruff: noqa: E501\n\n\
          from typing import Any, Literal, NotRequired, TypedDict\n\n\
-         from t3client_rs._tool import ToolSpec\n\n\
+         from t3client_rs._tool import ToolSpec\n\n\n\
          type Number = float | Literal[\"Infinity\", \"-Infinity\", \"NaN\"]\n\
          \"\"\"A JSON number; the server encodes the non-finite ones as strings.\"\"\"\n"
     );
