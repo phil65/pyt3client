@@ -1,0 +1,7 @@
+{
+  "allow": ["unwired_export"],
+  "affine": [
+    "t3.EnvironmentLinksInput", "t3.McpServerUpdateInputServerEnvValueVariant3", "t3.ThreadLaunchInputAttachmentsItemSource",
+    "t3.native.Next", "t3.cli.Pick"
+  ]
+}

@@ -42,7 +42,7 @@ pub struct ClientOptions {
 
 /// Opens its session with the first call, and again when the server has restarted.
 ///
-/// A copy (`.clone()`) goes on in the same session, in another task for example.
+/// Tasks that call at the same time each take a client of their own, as this one numbers its requests.
 pub struct Client {
     pub base_url: str
     pub options: ClientOptions
@@ -65,7 +65,7 @@ pub struct ToolInfo {
     pub annotations: Option<ToolAnnotations> = .None
 }
 
-@derive(std.Eq, std.Json)
+@derive(std.Eq, std.Json, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct ToolAnnotations {
     pub read_only_hint: Option<bool> = .None

@@ -58,7 +58,7 @@ priv fn call(mut c: t3.Client, a: Raw) -> u8 needs { http.Client, std.sys.Stdio,
         given.push((key, value))
     }
     let o = std.json.object()
-    for (k, v) in given { o.push(k, v.clone()) }
+    for (k, v) in given { o.push(k, v) }
     say_json(c.call_raw(a.tool, o.finish(), millis(a.timeout)?)?)?
     OK
 }

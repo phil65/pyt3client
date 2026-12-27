@@ -3176,7 +3176,7 @@ pub struct EnvironmentLinksInput {
 
 impl std.Json for EnvironmentLinksInput {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        let first = true
+        let _first = true
         std.json.put(mut out, mut at, "{")
         std.json.put(mut out, mut at, "}")
     }

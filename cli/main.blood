@@ -82,7 +82,7 @@ pub enum Verb {
     Call(Raw),
 }
 
-@derive(cli.Command)
+@derive(cli.Command, Copy)
 priv struct Json { @cli.Command(help: "Print JSON instead of text") json: bool }
 
 @derive(cli.Command)

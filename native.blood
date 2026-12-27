@@ -250,7 +250,7 @@ pub fn Client.server_config(mut c: Client) -> std.json.Value needs { t3.Sockets,
     c.call<std.json.Value>("server.getConfig", std.json.object().finish())?
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Dispatched { sequence: i64 }
 
 /// Runs an `OrchestrationV2Command` (upstream's packages/contracts/src/orchestrationV2.ts), an object such as
@@ -344,7 +344,7 @@ pub fn Client.create_thread(mut c: Client, new: NewThread) -> (str, i64) needs {
     m.push("worktreePath", json(new.worktree_path))
     m.push("createdBy", .Str(new.created_by.as_str()))
     m.push("creationSource", .Str(new.creation_source.as_str()))
-    if new.tool_overrides is .Some(v) { m.push("toolOverrides", v.clone()) }
+    if new.tool_overrides is .Some(v) { m.push("toolOverrides", v) }
     if new.group is .Some(g) { m.push("group", json(g)) }
     let sequence = c.dispatch(m.finish())?
     (id, sequence)
@@ -383,7 +383,7 @@ pub fn Client.answer(mut c: Client, thread_id: str, request_id: str, answers: st
     needs { t3.Sockets, std.sys.Clock, std.sys.Random } fails { t3.Error } {
     let m = command("runtime-request.respond", thread_id)
     m.push("requestId", .Str(request_id.clone()))
-    m.push("answers", answers.clone())
+    m.push("answers", answers)
     c.dispatch(m.finish())?
 }
 

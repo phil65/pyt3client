@@ -158,7 +158,7 @@ priv fn word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is
 
 priv fn approve(mut c: t3.native.Client, a: Approve) -> u8 needs { t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error, Stop } {
     let decision = a.decision.value.as_str()
-    let sequence = c.decide(a.thread, a.request, a.decision.value.clone(), a.feedback)?
+    let sequence = c.decide(a.thread, a.request, a.decision.value, a.feedback)?
     if a.json {
         let o = std.json.object()
         o.push("threadId", .Str(a.thread.clone()))
@@ -244,6 +244,7 @@ priv struct Following {
     early: Vec<t3.native.ShellStreamItem> = []
 }
 
+@derive(Copy)
 priv enum Outcome { Started, Done, Cancelled, Removed, Closed, TimedOut, Interrupted }
 
 priv fn Outcome.as_str(o: Outcome) -> str {

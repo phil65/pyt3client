@@ -196,10 +196,10 @@ pub fn pair(address: str, code: str, options: PairOptions = PairOptions {}) -> C
     needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     let base = origin(address)
     let level = options.access.clone()
-    let code: str = code.trim().clone()
-    if parse_approval_code(code) is .Some(own) {
+    let given: str = code.trim().clone()
+    if parse_approval_code(given) is .Some(own) {
         level = own.0.clone()
-        code = own.1.clone()
+        given = own.1.clone()
     }
     let who = fetch_descriptor(base)?
     let server = metadata(base)?
@@ -219,7 +219,7 @@ pub fn pair(address: str, code: str, options: PairOptions = PairOptions {}) -> C
         ("code_challenge_method", "S256"), ("state", state.clone()), ("resource", resource.clone()),
     ] { authorization.push(key, .Str(value.clone())) }
     let decision = std.json.object()
-    for (key, value) in [("_tag", "pairing-code"), ("access", level.as_str()), ("code", code.clone())] { decision.push(key, .Str(value.clone())) }
+    for (key, value) in [("_tag", "pairing-code"), ("access", level.as_str()), ("code", given)] { decision.push(key, .Str(value.clone())) }
     let asked = std.json.object()
     asked.push("authorization", authorization.finish())
     asked.push("decision", decision.finish())

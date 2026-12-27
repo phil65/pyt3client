@@ -335,7 +335,7 @@ def struct(s: Schema, name: str, d: dict, output: bool) -> str:
     out = doc(d.get("description")) + f"@derive(std.Eq)\npub struct {name} {{\n" + "".join(f.decl() for f in fields)
     out += "    /// Members that this version does not know.\n    pub extra: Vec<(str, std.json.Value)> = Vec.new()\n" if keep else ""
     out += "}\n\n"
-    write = "        let first = true\n        std.json.put(mut out, mut at, \"{\")\n"
+    write = f"        let {'first' if fields or consts or keep else '_first'} = true\n        std.json.put(mut out, mut at, \"{{\")\n"
     write += "".join(f"        t3.wire.field(mut out, mut at, mut first, {q(k)}, {q(c)})\n" for k, c in consts.items())
     write += "".join(f.write() for f in fields)
     write += "        t3.wire.extra(mut out, mut at, mut first, x.extra)\n" if keep else ""
