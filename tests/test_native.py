@@ -177,6 +177,39 @@ async def test_server_ping_is_answered_and_closing_fails_open_requests() -> None
             await socket.call("orchestration.getThreadProjection", {"threadId": "t1"})
 
 
+async def test_ping_during_close_does_not_leak_rpc_error_on_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Ping whose Pong hits a closed socket must not crash RpcSocket.__aexit__."""
+    pong_started = asyncio.Event()
+    server_closed = asyncio.Event()
+
+    async def script(connection: ServerConnection, receive: Any) -> None:
+        await receive()  # Ready signal from client
+        await connection.send(frame(_tag="Ping"))
+        await connection.close()
+        server_closed.set()
+
+    async with rpc_server(script) as (url, _), RpcSocket.connect(url) as socket:
+        orig_send = socket._connection.send
+
+        async def delayed_pong(message: Any) -> None:
+            if isinstance(message, str) and '"Pong"' in message and not pong_started.is_set():
+                pong_started.set()
+                await server_closed.wait()
+                await socket._connection.wait_closed()
+            await orig_send(message)
+
+        monkeypatch.setattr(socket._connection, "send", delayed_pong)
+        reader_done = asyncio.Event()
+        socket._tasks[0].add_done_callback(lambda _task: reader_done.set())
+        await socket._send({"_tag": "Ready"})
+        await asyncio.wait_for(pong_started.wait(), 5)
+        await asyncio.wait_for(reader_done.wait(), 5)
+        assert socket._closed is not None
+        assert "1000" in str(socket._closed)
+
+
 async def test_a_socket_closing_under_a_stream_raises_rpc_error_after_its_items() -> None:
     """The ack of a chunk that came just before the close raised websockets' own error."""
 

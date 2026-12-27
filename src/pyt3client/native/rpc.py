@@ -323,6 +323,8 @@ class RpcSocket:
                         break
         except ConnectionClosed as closed:
             error = T3RpcError("socket", f"the connection closed: {closed}")
+        except T3RpcError as send_error:
+            error = send_error
         finally:
             self._closed = error
             for queue in self._pending.values():

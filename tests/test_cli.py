@@ -797,6 +797,57 @@ def test_env_and_mcp_subcommands(logged_in: Path, server: FakeMcpServer) -> None
     assert server.calls[-1][1]["server"] is None
 
 
+def test_env_theme_inspect_and_conflicts(logged_in: Path, server: FakeMcpServer) -> None:
+    theme_def = {
+        "version": 1,
+        "name": "My Custom",
+        "appearance": "dark",
+        "canvas": "#111111",
+        "accent": "#ff00aa",
+        "css": "body { color: red; }",
+    }
+    server.tools["t3_theme_read"] = lambda args: tool_result({
+        "current": "default",
+        "sidebarRowLayout": {},
+        "builtIn": ["default", "nord"],
+        "published": [
+            {"id": "my-custom", "name": "My Custom", "hasCss": True, "hasBackground": False}
+        ],
+        "theme": theme_def if args.get("themeId") == "my-custom" else None,
+        "themesDir": "/tmp/themes",
+        "guide": "Theme guide",
+    })
+
+    summary = invoke(server, "env", "theme")
+    assert summary.exit_code == 0, summary.output
+    assert "current:  default" in summary.stdout
+    assert "built-in: default, nord" in summary.stdout
+    assert "custom:   my-custom" in summary.stdout
+
+    inspected = invoke(server, "env", "theme", "--inspect", "my-custom")
+    assert inspected.exit_code == 0, inspected.output
+    assert server.calls[-1] == ("t3_theme_read", {"themeId": "my-custom"})
+    parsed = json.loads(inspected.stdout)
+    assert parsed["name"] == "My Custom"
+    assert parsed["accent"] == "#ff00aa"
+    assert parsed["css"] == "body { color: red; }"
+
+    inspected_json = invoke(server, "env", "theme", "--inspect", "my-custom", "--json")
+    assert inspected_json.exit_code == 0, inspected_json.output
+    assert json.loads(inspected_json.stdout)["theme"]["name"] == "My Custom"
+
+    missing = invoke(server, "env", "theme", "--inspect", "unknown")
+    assert missing.exit_code == 1
+    assert "unknown" in missing.stderr
+
+    server.calls.clear()
+    for conflict in (["--set", "default"], ["--appearance", "dark"]):
+        bad = invoke(server, "env", "theme", "--inspect", "my-custom", *conflict)
+        assert bad.exit_code == 1
+        assert "--inspect" in bad.stderr
+    assert not server.calls
+
+
 def test_schedule_and_workflow_subcommands(logged_in: Path, server: FakeMcpServer) -> None:
     task = {
         "scheduledTaskId": "st-1",
