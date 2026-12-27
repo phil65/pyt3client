@@ -95,7 +95,7 @@ priv struct PrUpdate {
     @cli.Command(help: "New title") title: Option<str>,
     @cli.Command(help: "New body; `-` reads stdin") body: Option<str>,
     @cli.Command(help: "Open or close it") state: Option<Pick<t3.PullRequestUpdateInputState>>,
-    @cli.Command(negate: "--draft", help: "Mark it ready for review, or a draft") ready: Option<bool>,
+    @cli.Command(negate: "--draft", help: "Mark it ready for review; `--draft`: make it a draft") ready: Option<bool>,
     @cli.Command(value_name: "LABEL", help: "Label to add (repeatable)") add_label: Vec<str>,
     @cli.Command(value_name: "LABEL", help: "Label to remove (repeatable)") remove_label: Vec<str>,
     @cli.Command(help: "Reviewer to ask (repeatable)") reviewer: Vec<str>,
@@ -118,7 +118,7 @@ priv struct PrRespond {
     @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
     @cli.Command(value_name: "ID", help: "Review thread to reply to or resolve") thread: Option<str>,
     @cli.Command(help: "The text; `-` reads stdin") body: Option<str>,
-    @cli.Command(negate: "--reopen", help: "Resolve the review thread, or reopen it") resolve: Option<bool>,
+    @cli.Command(negate: "--reopen", help: "Resolve the review thread; `--reopen`: reopen it") resolve: Option<bool>,
     @cli.Command(help: "Print JSON instead of text") json: bool,
 }
 

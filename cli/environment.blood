@@ -59,8 +59,8 @@ priv struct ProjectUpdate {
     @cli.Command(value_name: "ID=VALUE", help: "Option of the default model (repeatable)") option: Vec<str>,
     @cli.Command(help: "Where new threads work by default") env_mode: Option<Pick<t3.ThreadEnvMode>>,
     @cli.Command(negatable: true, help: "Pull before a worktree is made") auto_pull: Option<bool>,
-    @cli.Command(negate: "--unpin", help: "Pin or unpin it") pin: Option<bool>,
-    @cli.Command(negate: "--unarchive", help: "Archive or unarchive it") archive: Option<bool>,
+    @cli.Command(negate: "--unpin", help: "Pin it; `--unpin`: unpin it") pin: Option<bool>,
+    @cli.Command(negate: "--unarchive", help: "Archive it; `--unarchive`: unarchive it") archive: Option<bool>,
     @cli.Command(help: "Print JSON instead of text") json: bool,
 }
 
@@ -104,7 +104,7 @@ pub enum EnvVerb {
 @derive(cli.Command)
 priv struct Prefs {
     @cli.Command(help: "Where new threads work by default") default_env_mode: Option<Pick<t3.ThreadEnvMode>>,
-    @cli.Command(negate: "--worktrees-from-local", help: "Start new worktrees from origin") worktrees_from_origin: Option<bool>,
+    @cli.Command(negate: "--worktrees-from-local", help: "Start new worktrees from origin; `--worktrees-from-local`: start them from the local branch") worktrees_from_origin: Option<bool>,
     @cli.Command(negatable: true, help: "Look for updates of the providers") provider_update_checks: Option<bool>,
     @cli.Command(help: "Print JSON (it always does)") json: bool,
 }
