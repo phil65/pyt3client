@@ -10,15 +10,15 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
     provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()) } {
         try {
-            std.sys.Stdio.eprintln(ask(args[0], args[1], args[2], args[3])?)
+            // A code works once. Keep what it gives, for example with `t3.credentials.update`.
+            let me = t3.pair(args[0], args[1], access: t3.Access.Auto)?
+            std.sys.Stdio.write_out("${ask(me, args[2], args[3])?}\n") ?? ()
             0
         } catch { e => { std.sys.Stdio.eprintln("error: ${e.message()}"); 1 } }
     }
 }
 
-priv fn ask(url: str, code: str, project: str, message: str) -> str needs { http.Client, std.sys.Clock, std.sys.Random } fails { t3.Error } {
-    // One time only: a code works once. Keep what it gives, such as with `t3.credentials.update`.
-    let me = t3.pair(url, code, access: t3.Access.Auto)?
+priv fn ask(me: t3.Credentials, project: str, message: str) -> str needs { http.Client, std.sys.Clock } fails { t3.Error } {
     let client = t3.Client.of(me)
     defer client.close()
 

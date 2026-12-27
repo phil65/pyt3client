@@ -13,7 +13,7 @@ priv fn var(name: str) -> str needs { std.sys.Env, std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(t3.http_config()), t3.Sockets.Live } {
-        try { live(var("T3_URL"), var("T3_PAIRING_CODE"), var("T3_PAIRING_TOKEN"), var("T3_PROJECT"))?; 0 } catch { e => { std.sys.Stdio.eprintln("error: ${e.message()}"); 1 } }
+        try { live()?; 0 } catch { e => { std.sys.Stdio.eprintln("error: ${e.message()}"); 1 } }
     }
 }
 
@@ -21,12 +21,14 @@ priv fn want(is: bool, what: str) fails { t3.Error } { if !is { fail .Protocol(w
 
 priv fn ok(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("ok: $what") }
 
-priv fn live(url: str, code: str, pairing_token: str, folder: str) needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error } {
-    let me = t3.pair(url, code, access: t3.Access.FullAccess, client_name: "t3client-blood live check")?
+priv fn live() needs { http.Client, t3.Sockets, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let url = var("T3_URL")
+    let once = var("T3_PAIRING_CODE")
+    let me = t3.pair(url, once, access: t3.Access.FullAccess, client_name: "t3client-blood live check")?
     let who = t3.fetch_descriptor(me.base_url)?
     assert who.environment_id == me.environment_id && me.access is .FullAccess && me.scopes.contains("orchestration:operate")
     ok("signed in to ${who.label}, T3 Code ${who.server_version}")
-    assert (try t3.pair(url, code)) is .Err(.Auth(_))
+    assert (try t3.pair(url, once)) is .Err(.Auth(_))
     ok("a code works once")
 
     let c = t3.Client.of(me)
@@ -43,9 +45,9 @@ priv fn live(url: str, code: str, pairing_token: str, folder: str) needs { http.
     assert all.runtime_mode is .FullAccess
     let model: Option<t3.ModelSelection> = .None
     for p in all.providers { if p.provider_instance_id == "claudeAgent" && p.can_run_child_task && p.models.len() > 0 { model = .Some(t3.ModelSelection { instance_id: p.provider_instance_id.clone(), model: p.models[0].id.clone() }) } }
-    let project = c.call(t3.project_create(t3.ProjectCreateInput { title: "t3client-blood live check", workspace_root: .Some(folder.clone()) }))?
+    let project = c.call(t3.project_create(t3.ProjectCreateInput { title: "t3client-blood live check", workspace_root: .Some(var("T3_PROJECT")) }))?
     // The project goes whatever comes.
-    let done: Result<(), t3.Error> = try with_project(mut c, project.id, model, url, pairing_token, me)
+    let done: Result<(), t3.Error> = try with_project(mut c, project.id, model, me)
     let _ = c.call(t3.project_delete(t3.ProjectDeleteInput { project_id: project.id, force: .Some(true) }))?
     done?
     assert t3.revoke(me.base_url, me.access_token, .Some(me.environment_id.clone()))?
@@ -55,8 +57,8 @@ priv fn live(url: str, code: str, pairing_token: str, folder: str) needs { http.
     c.close()
 }
 
-priv fn with_project(mut c: t3.Client, project: str, model: Option<t3.ModelSelection>, url: str, pairing_token: str, me: t3.Credentials) needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error } {
-    let .Some(model) = model else {
+priv fn with_project(mut c: t3.Client, project: str, any: Option<t3.ModelSelection>, me: t3.Credentials) needs { http.Client, t3.Sockets, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { t3.Error } {
+    let .Some(model) = any else {
         ok("no agent can run here, so no threads")
         return
     }
@@ -77,7 +79,7 @@ priv fn with_project(mut c: t3.Client, project: str, model: Option<t3.ModelSelec
     limited.close()
     ok("the mode limit")
 
-    let native = t3.native.Client.of(t3.sign_in_native(url, pairing_token, label: "t3client-blood live check")?)?
+    let native = t3.native.Client.of(t3.sign_in_native(me.base_url, var("T3_PAIRING_TOKEN"), label: "t3client-blood live check")?)?
     defer native.close()
     let _ = native.server_config()?
     let shell = native.subscribe_shell(completion_marker: true)?
