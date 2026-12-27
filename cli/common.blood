@@ -1,0 +1,236 @@
+/// What the commands of `t3b` share.
+namespace t3.cli
+
+pub const OK: u8 = 0
+pub const FAILED: u8 = 1
+pub const WAITING: u8 = 2
+pub const TIMED_OUT: u8 = 3
+pub const INTERRUPTED: u8 = 130
+
+const LOGIN_HINT: str = "Run `t3b login <url> <pairing-code>` again."
+const LOGIN_NATIVE_HINT: str = "Run `t3b login-native <url> <pairing-token>` first."
+
+/// Older servers paged `t3_thread_read` from the oldest item for outside clients. The largest integer that JavaScript holds
+/// asks all of them for the newest page.
+const NEWEST: i64 = 9_007_199_254_740_991
+const MAX_CHARS: i64 = 20_000
+
+/// Why a command ends early. Without a message it has said so already.
+pub struct Stop { pub message: str, pub hint: str = "", pub code: u8 = FAILED }
+
+priv fn stop(message: str) -> Stop { Stop { message: message.clone() } }
+
+priv fn stored(e: t3.credentials.StoreError) -> Stop { stop(e.why) }
+
+// --- Values on the command line -----------------------------------------------------------------
+
+/// A type of the library whose values the command line names.
+priv trait Word {
+    fn of(text: str) -> Self;
+    fn all() -> Vec<str>;
+}
+
+/// A [[Word]] as an option. The library's own types cannot implement `cli.Value` here.
+priv struct Pick<T> { value: T }
+
+impl<T: Word> cli.Value for Pick<T> {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Pick<T> fails { cli.ValueError } {
+        let text: str = if texts.len() > 0 { texts[texts.len() - 1].clone() } else { "" }
+        let all = Word.all<T>()
+        if !all.contains(text) { fail cli.ValueError { text, expected: "one of ${std.text.join(all, ", ")}" } }
+        Pick { value: Word.of(text) }
+    }
+    fn choices() -> Vec<str> { Word.all<T>() }
+}
+
+priv fn picked<T: std.Clone>(p: Option<Pick<T>>) -> Option<T> { if p is .Some(x) { .Some(x.value.clone()) } else { .None } }
+
+/// `.None` for a switch that is off, which leaves the field out of the call.
+priv fn on(flag: bool) -> Option<bool> { if flag { .Some(true) } else { .None } }
+
+priv fn some_of(all: Vec<str>) -> Option<Vec<str>> { if all.len() > 0 { .Some(all.clone()) } else { .None } }
+
+/// Refuses a number out of its range, as the server would.
+priv fn within(what: str, n: Option<i64>, least: i64, most: i64) fails { Stop } {
+    if n is .Some(x) && (x < least || x > most) { fail Stop { message: "$what must be between $least and $most, got $x", code: 2 } }
+}
+
+/// `--timeout` in milliseconds.
+priv fn millis(seconds: Option<f64>) -> Option<u64> fails { Stop } {
+    let .Some(s) = seconds else { return .None }
+    if !(s >= 0.0 && s < 1.0e9) { fail Stop { message: "--timeout takes a number of seconds, got $s", code: 2 } }
+    .Some((s * 1000.0).to_u64())
+}
+
+impl Word for t3.Access {
+    fn of(text: str) -> t3.Access { t3.Access.of(text) }
+    fn all() -> Vec<str> { ["read-only", "approval-required", "auto-accept-edits", "auto", "full-access"] }
+}
+
+impl Word for t3.ThreadEnvMode {
+    fn of(text: str) -> t3.ThreadEnvMode { t3.ThreadEnvMode.of(text) }
+    fn all() -> Vec<str> { ["local", "worktree"] }
+}
+
+// --- Output -------------------------------------------------------------------------------------
+
+/// Writes to stdout. Whoever reads it may have had enough (`t3b threads | head`); then the command ends.
+priv fn put(text: str) needs { std.sys.Stdio } fails { Stop } {
+    let there = try { std.sys.Stdio.write_out_or_broken_pipe(text)? } catch { e => fail stop("cannot write the output: ${e.kind.message()}") }
+    if !there { fail stop("") }
+}
+
+/// Writes one line to stdout.
+priv fn say(text: str) needs { std.sys.Stdio } fails { Stop } { put("$text\n")? }
+
+priv fn say_json<T: std.Json>(v: T) needs { std.sys.Stdio } fails { Stop } {
+    say(std.json.format_pretty(std.json.encode(v)) ?? fail stop("the result is too large to print"))?
+}
+
+/// The date of a sign-in's end.
+priv fn day(at: std.time.Timestamp) -> str { std.time.format_rfc3339(at)[0..10].clone() }
+
+/// `text` before the first line break.
+priv fn first_line(text: str) -> str { text[0..text.find("\n") ?? text.len()].trim_end() }
+
+priv fn text_of(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(w) { shown(w) } else { "None" } }
+
+/// A JSON value for people: text without quotes.
+priv fn shown(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+// --- Input --------------------------------------------------------------------------------------
+
+priv fn stdin() -> str needs { std.sys.Stdio } fails { Stop } {
+    let raw = try { std.sys.Stdio.read_all_bytes(256 * 1024 * 1024)? } catch { e => fail stop("cannot read stdin: ${e.kind.message()}") }
+    std.text.from_utf8_lossy(raw)
+}
+
+/// The message argument, or stdin when it is `-`.
+priv fn message(argument: str) -> str needs { std.sys.Stdio } fails { Stop } {
+    let text: str = if argument == "-" { stdin()? } else { argument.clone() }
+    if text.trim() == "" { fail stop("the message is empty") }
+    text
+}
+
+priv fn message_opt(argument: Option<str>) -> Option<str> needs { std.sys.Stdio } fails { Stop } {
+    if argument is .Some(a) { .Some(message(a)?) } else { .None }
+}
+
+/// JSON from the argument itself, from `@file` or, for `-`, from stdin.
+priv fn read_json(argument: str, what: str) -> std.json.Value needs { std.sys.Stdio, std.sys.Fs } fails { Stop } {
+    let text: str = if argument == "-" {
+        stdin()?
+    } else if argument.starts_with("@") {
+        let file: str = argument[1..argument.len()].clone()
+        std.text.from_utf8_lossy(try { std.sys.Fs.read(file)? } catch { e => fail stop("cannot read $what from $file: ${e.kind.message()}") })
+    } else { argument.clone() }
+    try { std.json.Value.parse(text)? } catch { bad => fail stop("invalid $what: expected ${bad.expected} at byte ${bad.at}") }
+}
+
+priv fn read_object(argument: str, what: str) -> std.json.Value needs { std.sys.Stdio, std.sys.Fs } fails { Stop } {
+    let v = read_json(argument, what)?
+    if !v.is_object() { fail stop("$what must be a JSON object") }
+    v
+}
+
+/// `key=value`, both trimmed; `None` without a key.
+priv fn pair_of(raw: str) -> Option<(str, str)> {
+    let .Some(at) = (try raw.find("=")).ok() else { return .None }
+    let key = raw[0..at].trim()
+    if key == "" { .None } else { .Some((key, raw[at + 1..raw.len()].trim())) }
+}
+
+/// `--provider`, `--model` and the `--option`s together.
+priv fn selection(provider: Option<str>, model: Option<str>, options: Vec<str>) -> Option<t3.ModelSelection> fails { Stop } {
+    if provider.is_none() != model.is_none() { fail stop("pass --provider and --model together") }
+    if options.len() > 0 && provider.is_none() { fail stop("--option needs --provider and --model") }
+    let .Some(p) = provider else { return .None }
+    let .Some(m) = model else { return .None }
+    let chosen: Vec<t3.ProviderOptionSelection> = []
+    for raw in options {
+        let .Some((id, value)) = pair_of(raw) else { fail Stop { message: "--option takes id=value, got '$raw'", code: 2 } }
+        let v: t3.wire.Scalar = match std.text.lower(value) { "true" => .Flag(true), "false" => .Flag(false), _ => .Text(value) }
+        chosen.push(t3.ProviderOptionSelection { id, value: v })
+    }
+    .Some(t3.ModelSelection { instance_id: p.clone(), model: m.clone(), options: if chosen.len() > 0 { .Some(chosen) } else { .None } })
+}
+
+// --- Projects -----------------------------------------------------------------------------------
+
+/// An absolute path on the machine of a server, whatever this one runs: `/srv/app`, `C:\src\app` or `\\host\share`.
+@derive(std.Eq)
+priv struct Place { windows: bool, root: str, parts: Vec<str> }
+
+/// `None` for a relative path. Resolves `.` and `..`; Windows does not tell upper from lower case.
+priv fn Place.of(path: str) -> Option<Place> {
+    let bytes: [u8] = path
+    if path.starts_with("/") { return .Some(Place { windows: false, root: "/", parts: steps(path) }) }
+    let text = std.text.lower(path.replace("\\", "/"))
+    if text.starts_with("//") {
+        let all = steps(text)
+        if all.len() < 2 { return .None }
+        return .Some(Place { windows: true, root: "//${all[0]}/${all[1]}", parts: all.slice(2, all.len()) })
+    }
+    if bytes.len() >= 3 && bytes[1] == ':' && (bytes[2] == '/' || bytes[2] == '\\') {
+        return .Some(Place { windows: true, root: text[0..2].clone(), parts: steps(text[2..text.len()].clone()) })
+    }
+    .None
+}
+
+priv fn steps(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in path.split("/") {
+        if s == "" || s == "." { continue }
+        if s == ".." { let _ = (try out.pop()).ok() } else { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Whether `inner` is this folder or in it.
+priv fn Place.holds(p: Place, inner: Place) -> bool {
+    p.windows == inner.windows && p.root == inner.root && p.parts.len() <= inner.parts.len() && p.parts == inner.parts.slice(0, p.parts.len())
+}
+
+priv fn all_projects(mut c: t3.Client) -> Vec<t3.ProjectListOutputProjectsItem> needs { http.Client } fails { t3.Error } {
+    let out: Vec<t3.ProjectListOutputProjectsItem> = []
+    let ask = t3.ProjectListInput { limit: .Some(100) }
+    loop {
+        let page = c.call(t3.project_list(ask))?
+        for p in page.projects { out.push(p.clone()) }
+        if page.next_cursor.is_none() { return out }
+        ask = t3.ProjectListInput { cursor: page.next_cursor }
+    }
+}
+
+/// The ID of the project that `reference` names: by its ID, or by a path of the server's machine, of which the deepest
+/// project around it counts. With `exact` it has to be the project's own folder, for commands that change or delete.
+///
+/// A relative path counts only if it looks like one or is there, so that a mistyped ID never means the project of the
+/// folder you are in.
+priv fn project(mut c: t3.Client, reference: str, exact: bool = false) -> str needs { http.Client, std.sys.Fs } fails { t3.Error, Stop } {
+    let all = all_projects(mut c)?
+    for p in all { if p.id == reference { return reference.clone() } }
+    let place: Place = match Place.of(reference) {
+        .Some(p) => p
+        .None => {
+            let is_path = reference.starts_with(".") || reference.contains("/") || reference.contains("\\") || (reference != "" && (std.sys.Fs.exists(reference) ?? false))
+            if !is_path { fail stop("invalid_request: no project with id '$reference'") }
+            let here = try { std.sys.Fs.resolve(".")? } catch { e => fail stop("cannot tell the current folder: ${e.kind.message()}") }
+            Place.of("$here/$reference") ?? fail stop("invalid_request: '$reference' is no path")
+        }
+    }
+    let best: Option<(str, u64)> = .None
+    for p in all {
+        let .Some(root) = Place.of(p.workspace_root) else { continue }
+        if !(if exact { root == place } else { root.holds(place) }) { continue }
+        if best is .Some((_, depth)) && depth >= root.parts.len() { continue }
+        best = .Some((p.id.clone(), root.parts.len()))
+    }
+    if best is .Some((id, _)) { return id.clone() }
+    fail stop("invalid_request: no project with id '$reference' or ${if exact { "workspace root" } else { "containing" }} /${std.text.join(place.parts, "/")}")
+}
+
+priv fn project_opt(mut c: t3.Client, reference: Option<str>) -> Option<str> needs { http.Client, std.sys.Fs } fails { t3.Error, Stop } {
+    if reference is .Some(r) { .Some(project(mut c, r)?) } else { .None }
+}

@@ -6,4 +6,5 @@ Package {
         Dep { name: "t3", source: .Path { path: ".." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
+    test_deps: [Dep { name: "t3.testing", source: .Path { path: "../testing" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

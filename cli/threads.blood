@@ -1,0 +1,500 @@
+/// The commands for threads over MCP.
+namespace t3.cli
+
+impl Word for t3.ThreadStatus {
+    fn of(text: str) -> t3.ThreadStatus { t3.ThreadStatus.of(text) }
+    fn all() -> Vec<str> { ["idle", "preparing", "queued", "starting", "running", "waiting", "completed", "interrupted", "failed", "cancelled", "rolled_back"] }
+}
+impl Word for t3.RuntimeMode {
+    fn of(text: str) -> t3.RuntimeMode { t3.RuntimeMode.of(text) }
+    fn all() -> Vec<str> { ["approval-required", "auto-accept-edits", "auto", "full-access"] }
+}
+impl Word for t3.ThreadSendInputMode {
+    fn of(text: str) -> t3.ThreadSendInputMode { t3.ThreadSendInputMode.of(text) }
+    fn all() -> Vec<str> { ["auto", "queue", "steer", "restart"] }
+}
+impl Word for t3.ThreadOrganizeInputAction {
+    fn of(text: str) -> t3.ThreadOrganizeInputAction { t3.ThreadOrganizeInputAction.of(text) }
+    fn all() -> Vec<str> { ["pin", "unpin", "snooze", "unsnooze", "settle", "unsettle", "archive", "unarchive", "mark_unread"] }
+}
+impl Word for t3.QueueInputAction {
+    fn of(text: str) -> t3.QueueInputAction { t3.QueueInputAction.of(text) }
+    fn all() -> Vec<str> { ["list", "read", "edit", "cancel", "reorder", "promote_to_steer"] }
+}
+impl Word for t3.ThreadTransferInputAction {
+    fn of(text: str) -> t3.ThreadTransferInputAction { t3.ThreadTransferInputAction.of(text) }
+    fn all() -> Vec<str> { ["fork", "merge_back", "status"] }
+}
+
+@derive(cli.Command)
+priv struct Threads {
+    @cli.Command(help: "Project ID or folder (default: all projects)") project: Option<str>,
+    @cli.Command(help: "Include subagent threads") all: bool,
+    @cli.Command(help: "Only threads in this status (repeatable)") status: Vec<Pick<t3.ThreadStatus>>,
+    @cli.Command(negatable: true, help: "List archived threads instead") archived: bool,
+    @cli.Command(value_name: "TEXT", help: "Search titles, branches, PRs and messages instead") search: Option<str>,
+    @cli.Command(default: "50", help: "How many at most") limit: i64,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Show {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(negatable: true, help: "Include tool calls, reasoning and runtime requests") activity: bool,
+    @cli.Command(default: "10", help: "How many of the latest items (1-100)") limit: i64,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Start {
+    @cli.Command(positional: true, help: "Project ID, or a folder inside a project") project: str,
+    @cli.Command(positional: true, help: "First prompt; `-` reads stdin") message: str,
+    @cli.Command(help: "Thread title (default: the message's first line)") title: Option<str>,
+    @cli.Command(value_name: "ID", help: "Provider instance (see `t3b models`)") provider: Option<str>,
+    @cli.Command(help: "Model of that provider") model: Option<str>,
+    @cli.Command(value_name: "ID=VALUE", help: "Model option (repeatable)") option: Vec<str>,
+    @cli.Command(help: "Runtime mode (default: the project's)") mode: Option<Pick<t3.RuntimeMode>>,
+    @cli.Command(negatable: true, help: "Start in plan mode") plan: bool,
+    @cli.Command(value_name: "REF", help: "Run in a new worktree from this branch, tag or commit") worktree: Option<str>,
+    @cli.Command(help: "Branch name for the new worktree") branch: Option<str>,
+    @cli.Command(help: "Run in the project folder, even if new threads get a worktree by default") local: bool,
+    @cli.Command(value_name: "JSON", help: "JSON Schema (or `@file.json`) for a typed result of the turn") output_schema: Option<str>,
+    @cli.Command(negatable: true, help: "Wait for the run and print the reply") wait: bool,
+    @cli.Command(value_name: "SECONDS", help: "Stop waiting after this long (exit 3)") timeout: Option<f64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Send {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "Message; `-` reads stdin") message: str,
+    @cli.Command(help: "auto (default) starts an idle thread and steers or queues a busy one; queue runs after active work; steer goes into the running turn; restart interrupts it") mode: Option<Pick<t3.ThreadSendInputMode>>,
+    @cli.Command(help: "Start a fresh provider session (like /clear)") fresh: bool,
+    @cli.Command(value_name: "JSON", help: "JSON Schema (or `@file.json`) for a typed result of the turn") output_schema: Option<str>,
+    @cli.Command(negatable: true, help: "Wait for the run and print the reply") wait: bool,
+    @cli.Command(value_name: "SECONDS", help: "Stop waiting after this long (exit 3)") timeout: Option<f64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Wait {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(value_name: "ID", help: "Run to wait for (default: the latest)") run: Option<str>,
+    @cli.Command(help: "Also wait for the typed result that --output-schema asked for") until_output: bool,
+    @cli.Command(value_name: "SECONDS", help: "Stop waiting after this long (exit 3)") timeout: Option<f64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Interrupt {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(value_name: "ID", help: "Run to interrupt (default: the newest running)") run: Option<str>,
+    @cli.Command(help: "Why; the thread shows it") reason: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Answer {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "Request ID from `t3b pending`") request: str,
+    @cli.Command(positional: true, value_name: "QUESTION=ANSWER", help: "The value or label of an option, or free text; repeat a question to select several") answers: Vec<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+pub enum ThreadVerb {
+    /// Changes a thread's model.
+    Configure(Configure),
+    /// Renames a thread.
+    Rename(Rename),
+    /// Has the server write a title from the messages.
+    RegenerateTitle(OfThread),
+    /// Pins, archives, settles or snoozes a thread, or marks it unread.
+    Organize(Organize),
+    /// Shows or changes a thread's queued messages.
+    Queue(Queue),
+    /// Forks a thread, merges a fork back, or shows how a transfer goes.
+    Transfer(Transfer),
+    /// Puts a thread in a group, which stays together across machines (a beta on the server).
+    Group(Group),
+    /// Stops a run that ignores `t3b interrupt`; this can kill the thread's agent process.
+    ForceStop(ForceStop),
+}
+
+@derive(cli.Command)
+priv struct Configure {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(value_name: "ID", help: "Provider instance (see `t3b models`)") provider: str,
+    @cli.Command(help: "Model of that provider") model: str,
+    @cli.Command(value_name: "ID=VALUE", help: "Model option (repeatable)") option: Vec<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Rename {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "New title") title: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Organize {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "What to do") action: Pick<t3.ThreadOrganizeInputAction>,
+    @cli.Command(value_name: "TIME", help: "ISO 8601 time for `snooze`") until: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Queue {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, default: "list", help: "What to do; `promote_to_steer` hands a message to the running turn") action: Pick<t3.QueueInputAction>,
+    @cli.Command(value_name: "ID", help: "The queued run (for all but `list`)") run: Option<str>,
+    @cli.Command(help: "New text of the message (for `edit`)") text: Option<str>,
+    @cli.Command(value_name: "ID", help: "Place it before this run (for `reorder`; default: at the end)") before: Option<str>,
+    @cli.Command(help: "How many at most (1-100)") limit: Option<i64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Transfer {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "What to do") action: Pick<t3.ThreadTransferInputAction>,
+    @cli.Command(value_name: "ID", help: "Target thread (for `merge_back`)") target: Option<str>,
+    @cli.Command(help: "Title of a fork") title: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Group {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(help: "Group name; a new group unless --id names one") name: Option<str>,
+    @cli.Command(help: "Join the group with this ID (as `t3b threads --json` shows it)") id: Option<str>,
+    @cli.Command(help: "Take it out of its group, which a thread of another group needs first") ungroup: bool,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct ForceStop {
+    @cli.Command(positional: true, help: "Thread ID") thread: str,
+    @cli.Command(positional: true, help: "The run that ignored `t3b interrupt`") run: str,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+// --- Reading ------------------------------------------------------------------------------------
+
+priv fn threads(mut c: t3.Client, a: Threads) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    within("--limit", .Some(a.limit), 1, 1_000_000)?
+    if a.search.is_some() && (a.status.len() > 0 || a.archived || a.all) { fail stop("--search cannot be combined with --status, --archived, or --all") }
+    let project_id = project_opt(mut c, a.project)?
+    if a.search is .Some(query) {
+        let found = c.call(t3.thread_search(t3.ThreadSearchInput { query: query.clone(), limit: .Some(std.num.min(a.limit, 50)), project_id }))?
+        if a.json { say_json(found)?; return OK }
+        for m in found.matches {
+            let snippet: str = if m.snippet is .Some(s) && s != "" { "  $s" } else { "" }
+            say("${m.thread_id}\t${m.title}\t[${m.source.as_str()}]$snippet")?
+        }
+        return OK
+    }
+    let statuses: Vec<t3.ThreadStatus> = [s.value.clone() for s in a.status]
+    let ask = t3.ThreadListInput {
+        all_projects: on(project_id.is_none()), project_id, include_subagents: on(a.all), archived: on(a.archived),
+        statuses: if statuses.len() > 0 { .Some(statuses) } else { .None },
+    }
+    // The server ends a page after 30 KB, whatever the limit.
+    let page = t3.ThreadListOutput { threads: [], total: 0 }
+    let all: Vec<t3.ThreadListOutputThreadsItem> = []
+    loop {
+        ask.limit = .Some(std.num.min(a.limit - all.len().to_i64(), 100))
+        page = c.call(t3.thread_list(ask))?
+        for t in page.threads { all.push(t.clone()) }
+        if all.len().to_i64() >= a.limit || page.next_cursor.is_none() || page.threads.len() == 0 || page.next_cursor == ask.cursor { break }
+        ask.cursor = page.next_cursor
+    }
+    all.truncate(a.limit.to_u64())
+    page.threads = all.clone()
+    if all.len().to_i64() >= page.total { page.next_cursor = .None }
+    if a.json { say_json(page)?; return OK }
+    for t in all { say("${t.thread_id}\t${t.status.as_str()}\t${t.title}\t${t.provider_instance_id}/${t.model}")? }
+    let more = page.total - all.len().to_i64()
+    if more > 0 { std.sys.Stdio.eprintln("… $more more (raise --limit)") }
+    OK
+}
+
+priv fn or_unknown(text: Option<str>) -> str { if text is .Some(t) && t != "" { t.clone() } else { "?" } }
+
+priv fn show(mut c: t3.Client, a: Show) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    within("--limit", .Some(a.limit), 1, 100)?
+    let read = c.call(t3.thread_read(newest(a.thread, a.limit, a.activity)))?
+    let cut_off = false
+    for i in 0..read.items.len() {
+        if read.items[i].r#type == "user_message" || read.items[i].r#type == "assistant_message" { full_text(mut c, a.thread, mut read.items[i])? }
+        if read.items[i].text_truncated == .Some(true) { cut_off = true }
+    }
+    // The note says that text was cut off, and how to read it.
+    if !cut_off { read.note = .None }
+    if a.json { say_json(read)?; return OK }
+    let t = read.thread.clone()
+    let runtime: str = if t.runtime_mode is .Some(m) { m.as_str() } else { "?" }
+    let interaction: str = if t.interaction_mode is .Some(m) { m.as_str() } else { "?" }
+    say("${t.title}  [${if t.status is .Some(s) { s.as_str() } else { "?" }}]  ${or_unknown(t.provider_instance_id)}/${or_unknown(t.model)}")?
+    say("${t.thread_id}  $runtime/$interaction")?
+    if t.last_error_class is .Some(e) { say("error: ${e.as_str()}${if t.usage_limit_reset_at is .Some(at) { ", resets at $at" } else { "" }}")? }
+    if t.link is .Some(l) { say(l)? }
+    say("")?
+    for i in read.items {
+        let role = i.r#type.strip_suffix("_message") ?? i.r#type.clone()
+        say("[$role] ${(i.text ?? i.title ?? "").trim()}${if i.text_truncated == .Some(true) { " …" } else { "" }}")?
+    }
+    if read.note is .Some(n) { std.sys.Stdio.eprintln("\nNote: $n") }
+    OK
+}
+
+priv fn newest(thread: str, limit: i64, activity: bool) -> t3.ThreadReadInput {
+    t3.ThreadReadInput { thread_id: thread.clone(), r#view: .Some(if activity { .Activity } else { .Messages }), before_position: .Some(NEWEST), limit: .Some(limit) }
+}
+
+/// Reads the rest of a text that the server cut off.
+priv fn full_text(mut c: t3.Client, thread: str, mut item: t3.ThreadReadOutputItemsItem) needs { http.Client } fails { t3.Error } {
+    if item.text_truncated != .Some(true) { return }
+    while item.next_text_offset is .Some(from) {
+        let page = c.call(t3.thread_read(t3.ThreadReadInput { thread_id: thread.clone(), item_id: .Some(item.item_id.clone()), text_offset: .Some(from), run_limit: .Some(1), max_chars_per_item: .Some(MAX_CHARS) }))?
+        let part: Option<t3.ThreadReadOutputItemsItem> = .None
+        for i in page.items { if i.item_id == item.item_id { part = .Some(i.clone()); break } }
+        let .Some(p) = part else { return }
+        item.text = .Some("${item.text ?? ""}${p.text ?? ""}")
+        let next: Option<i64> = if p.text_truncated == .Some(true) { p.next_text_offset } else { .None }
+        // One that does not go on ends it too.
+        item.next_text_offset = if next is .Some(n) && n > from { next } else { .None }
+        if item.next_text_offset.is_none() { item.text_truncated = .Some(false) }
+    }
+}
+
+/// The last assistant message of the run, or of the thread if that is `.None`.
+priv fn latest_reply(mut c: t3.Client, thread: str, run_id: Option<str>) -> Option<str> needs { http.Client } fails { t3.Error } {
+    let read = c.call(t3.thread_read(newest(thread, 20, false)))?
+    let last: Option<t3.ThreadReadOutputItemsItem> = .None
+    for i in read.items {
+        if i.r#type == "assistant_message" && (i.text ?? "") != "" && (run_id.is_none() || i.run_id == run_id) { last = .Some(i.clone()) }
+    }
+    let .Some(item) = last else { return .None }
+    full_text(mut c, thread, mut item)?
+    item.text.clone()
+}
+
+// --- Driving ------------------------------------------------------------------------------------
+
+priv fn no_output(r: t3.ThreadWaitOutput) -> bool { if r.output is .Some(v) { v.is_null() } else { true } }
+
+priv fn exit_code(w: t3.Waited, want_output: bool) -> u8 {
+    if w.needs_input { return WAITING }
+    if w.result.timed_out { return TIMED_OUT }
+    match w.result.status {
+        .Completed | .Idle => if want_output && no_output(w.result) { FAILED } else { OK }
+        .Waiting => WAITING
+        .Failed | .Cancelled | .Interrupted | .RolledBack | .Other(_) => FAILED
+        .Preparing | .Queued | .Starting | .Running => TIMED_OUT
+    }
+}
+
+priv fn state_of(w: t3.Waited, want_output: bool) -> str {
+    if w.needs_input { return "waiting" }
+    if w.result.timed_out { return "timed out" }
+    if want_output && w.result.status is .Completed && no_output(w.result) { return "completed without the requested output" }
+    w.result.status.as_str()
+}
+
+/// Waits for a run and prints the reply. `began` is what the call that started it said, as JSON.
+priv fn wait_and_report(mut c: t3.Client, thread: str, run_id: Option<str>, timeout_ms: Option<u64>, json: bool, began: str, until_output: bool) -> u8
+    needs { http.Client, std.sys.Stdio, std.sys.Clock } fails { t3.Error, Stop } {
+    let w = c.wait_for_thread(thread, run_id: run_id.clone(), timeout_ms: timeout_ms, until_output: until_output)?
+    let reply: Option<str> = .None
+    if !w.result.timed_out && !w.needs_input && w.result.status is .Completed {
+        reply = latest_reply(mut c, thread, if w.result.result_run is .Some(r) { .Some(r.run_id.clone()) } else { w.result.run_id.clone() })?
+    }
+    let code = exit_code(w, until_output)
+    if json {
+        let o = std.json.object()
+        o.push("thread", std.json.Value.parse(began) ?? .Null)
+        o.push("wait", waited_json(w))
+        o.push("reply", if reply is .Some(r) { .Str(r.clone()) } else { .Null })
+        say_json(o.finish())?
+        return code
+    }
+    if !no_output(w.result) { say_json(w.result.output)? } else if reply is .Some(r) { say(r.trim())? }
+    if code != OK { std.sys.Stdio.eprintln("$thread: ${state_of(w, until_output)}") }
+    code
+}
+
+/// The server's answer with `needsInput`, which the exit code tells too.
+priv fn waited_json(w: t3.Waited) -> std.json.Value {
+    let o = std.json.object()
+    if (std.json.Value.parse(std.json.encode(w.result)) ?? .Null) is .Object { keys, values } { for i in 0..keys.len() { o.push(keys[i], values[i].clone()) } }
+    o.push("needsInput", .Bool(w.needs_input))
+    o.finish()
+}
+
+priv fn start(mut c: t3.Client, a: Start) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { t3.Error, Stop } {
+    let model = selection(a.provider, a.model, a.option)?
+    if a.local && (a.worktree.is_some() || a.branch.is_some()) { fail stop("--local can't be combined with --worktree or --branch") }
+    if a.branch.is_some() && a.worktree.is_none() { fail stop("--branch needs --worktree") }
+    let timeout = millis(a.timeout)?
+    let output_schema: Option<std.json.Value> = if a.output_schema is .Some(s) { .Some(read_object(s, "output schema")?) } else { .None }
+    let text = message(a.message)?
+    let strategy: Option<t3.ThreadLaunchInputWorkspaceStrategy> = if a.worktree is .Some(base) {
+        .Some(t3.ThreadLaunchInputWorkspaceStrategy { r#type: .Worktree, base_ref: .Some(base.clone()), branch: a.branch.clone() })
+    } else if a.local { .Some(t3.ThreadLaunchInputWorkspaceStrategy { r#type: .Root }) } else { .None }
+    let title: str = if a.title is .Some(t) && t != "" { t.clone() } else { t3.cut(first_line(text.trim()), 120) }
+    let project_id = project(mut c, a.project)?
+    let until_output = output_schema.is_some()
+    let began = c.call(t3.thread_launch(t3.ThreadLaunchInput {
+        project_id: .Some(project_id), title, message: .Some(text), model_selection: model, runtime_mode: picked(a.mode),
+        interaction_mode: if a.plan { .Some(.Plan) } else { .None }, workspace_strategy: strategy, output_schema,
+    }))?
+    if a.wait { return wait_and_report(mut c, began.thread_id, began.run_id, timeout, a.json, std.json.encode(began), until_output)? }
+    if a.json { say_json(began)? } else { say(began.thread_id)? }
+    OK
+}
+
+priv fn send(mut c: t3.Client, a: Send) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { t3.Error, Stop } {
+    let timeout = millis(a.timeout)?
+    let output_schema: Option<std.json.Value> = if a.output_schema is .Some(s) { .Some(read_object(s, "output schema")?) } else { .None }
+    let text = message(a.message)?
+    let until_output = output_schema.is_some()
+    let sent = c.call(t3.thread_send(t3.ThreadSendInput { thread_id: a.thread.clone(), message: text, mode: picked(a.mode), fresh_context: on(a.fresh), output_schema }))?
+    if a.wait { return wait_and_report(mut c, a.thread, .Some(sent.run_id.clone()), timeout, a.json, std.json.encode(sent), until_output)? }
+    if a.json { say_json(sent)? } else { say("${sent.run_id}\t${sent.status.as_str()}")? }
+    OK
+}
+
+priv fn wait(mut c: t3.Client, a: Wait) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Clock } fails { t3.Error, Stop } {
+    let w = c.wait_for_thread(a.thread, run_id: a.run.clone(), timeout_ms: millis(a.timeout)?, until_output: a.until_output)?
+    if a.json { say_json(waited_json(w))? } else { say("${w.result.run_id ?? "-"}\t${state_of(w, a.until_output)}")? }
+    exit_code(w, a.until_output)
+}
+
+priv fn interrupt(mut c: t3.Client, a: Interrupt) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    let r = c.call(t3.thread_interrupt(t3.ThreadInterruptInput { thread_id: a.thread.clone(), run_id: a.run.clone(), reason: a.reason.clone() }))?
+    if a.json { say_json(r)? } else { say("${r.run_id ?? "-"}\t${r.status.as_str()}")? }
+    OK
+}
+
+// --- Questions ----------------------------------------------------------------------------------
+
+priv fn list_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(.List { items }) { for i in items.view_of() { out.push(i.clone()) } }
+    out
+}
+
+priv fn pending(mut c: t3.Client, a: OfThread) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    let listed = c.call(t3.pending_request(t3.PendingRequestInput { action: .List, thread_id: .Some(a.thread.clone()) }))?
+    let all: Vec<std.json.Value> = []
+    for id in list_of(listed, "requestIds") {
+        let .Some(id) = id.as_str() else { continue }
+        all.push(c.call(t3.pending_request(t3.PendingRequestInput { action: .Read, thread_id: .Some(a.thread.clone()), request_id: .Some(id) }))?)
+    }
+    if a.json { say_json(all)?; return OK }
+    if all.len() == 0 {
+        let read = c.call(t3.thread_read(t3.ThreadReadInput { thread_id: a.thread.clone(), limit: .Some(1), run_limit: .Some(1) }))?
+        let n = read.thread.pending_request_count ?? 0
+        if n > 0 {
+            say("No pending questions (but $n pending request(s), likely approval(s); run `t3b watch ${a.thread}` to get the id for `t3b approve`).")?
+        } else { say("No pending questions.")? }
+    }
+    for r in all {
+        say("request ${text_of(r, "requestId")}")?
+        for q in list_of(r, "questions") {
+            let several: str = if q.get_view("multiSelect") is .Some(m) && m.as_bool() == .Some(true) { " (several allowed)" } else { "" }
+            say("  ${text_of(q, "id")}: ${text_of(q, "question")}$several")?
+            for o in list_of(q, "options") {
+                let value: str = if o.get_view("value") is .Some(v) && v.as_str() is .Some(s) { " = $s" } else { "" }
+                let about: str = if o.get_view("description") is .Some(d) && d.as_str() is .Some(s) && s != "" { ": $s" } else { "" }
+                say("    - ${text_of(o, "label")}$value$about")?
+            }
+        }
+    }
+    OK
+}
+
+priv fn answer(mut c: t3.Client, a: Answer) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    if a.answers.len() == 0 { fail Stop { message: "pass at least one QUESTION=ANSWER", code: 2 } }
+    let ids: Vec<str> = []
+    let given: std.Map<str, Vec<str>> = std.Map.new()
+    for raw in a.answers {
+        let id: str = raw[0..raw.find("=") ?? 0].trim()
+        if id == "" { fail stop("answers take question-id=answer, got '$raw'") }
+        let values = given.lookup(id) ?? []
+        if values.len() == 0 { ids.push(id.clone()) }
+        values.push(raw[(raw.find("=") ?? 0) + 1..raw.len()].clone())
+        given.insert(id, values)
+    }
+    let answers = std.json.object()
+    for id in ids {
+        let values = given.lookup(id) ?? []
+        answers.push(id, if values.len() == 1 { .Str(values[0].clone()) } else { std.json.Value.parse(std.json.encode(values)) ?? .Null })
+    }
+    let r = c.call(t3.pending_request(t3.PendingRequestInput { action: .Respond, thread_id: .Some(a.thread.clone()), request_id: .Some(a.request.clone()), answers: .Some(answers.finish()) }))?
+    if a.json { say_json(r)? } else { say("Answered.")? }
+    OK
+}
+
+// --- `t3b thread` -------------------------------------------------------------------------------
+
+pub fn ThreadVerb.obey(v: ThreadVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Random } fails { t3.Error, Stop } {
+    match v {
+        .Configure(a) => {
+            let model = selection(.Some(a.provider.clone()), .Some(a.model.clone()), a.option)?
+            let r = c.call(t3.thread_configure(t3.ThreadConfigureInput { thread_id: .Some(a.thread.clone()), model_selection: model }))?
+            if a.json { say_json(r)? } else { say("Configured ${a.thread} to ${a.provider}/${a.model}.")? }
+        }
+        .Rename(a) => update_title(mut c, t3.ThreadUpdateInput { thread_id: .Some(a.thread.clone()), action: .Rename, title: .Some(a.title.clone()) }, a.json)?
+        .RegenerateTitle(a) => update_title(mut c, t3.ThreadUpdateInput { thread_id: .Some(a.thread.clone()), action: .RegenerateTitle }, a.json)?
+        .Organize(a) => {
+            let r = c.call(t3.thread_organize(t3.ThreadOrganizeInput { thread_id: .Some(a.thread.clone()), action: a.action.value.clone(), snoozed_until: a.until.clone() }))?
+            if a.json { say_json(r)? } else { say("${a.thread}: ${a.action.value.as_str()}")? }
+        }
+        .Queue(a) => {
+            within("--limit", a.limit, 1, 100)?
+            let q = t3.QueueInput { action: a.action.value.clone(), thread_id: .Some(a.thread.clone()), queued_run_id: a.run.clone(), text: a.text.clone(), limit: a.limit }
+            // `null` moves it to the end.
+            if a.before is .Some(b) { q.before_run_id = .Set { value: b.clone() } } else if a.action.value is .Reorder { q.before_run_id = .Clear }
+            say_json(c.call(t3.queue(q))?)?
+        }
+        .Transfer(a) => say_json(c.call(t3.thread_transfer(t3.ThreadTransferInput { action: a.action.value.clone(), thread_id: .Some(a.thread.clone()), target_thread_id: a.target.clone(), title: a.title.clone() }))?)?
+        .Group(a) => group(mut c, a)?
+        .ForceStop(a) => {
+            let r = c.call(t3.thread_force_stop(t3.ThreadForceStopInput { thread_id: a.thread.clone(), run_id: a.run.clone() }))?
+            let shared = std.text.join(r.shared_with_thread_ids, ", ")
+            if a.json { say_json(r)? } else { say("${r.outcome.as_str()}${if shared != "" { " (process shared with $shared)" } else { "" }}")? }
+        }
+    }
+    OK
+}
+
+priv fn update_title(mut c: t3.Client, ask: t3.ThreadUpdateInput, json: bool) needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    let r = c.call(t3.thread_update(ask))?
+    if json { say_json(r)? } else { say("${r.thread_id}\t${r.title}")? }
+}
+
+priv fn is_group_id(id: str) -> bool {
+    let bytes: [u8] = id
+    if bytes.len() == 0 || bytes.len() > 64 { return false }
+    for b in bytes { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') { return false } }
+    true
+}
+
+priv fn group(mut c: t3.Client, a: Group) needs { http.Client, std.sys.Stdio, std.sys.Random } fails { t3.Error, Stop } {
+    if a.ungroup == (a.name.is_some() || a.id.is_some()) { fail stop("pass --name (and optionally --id) to group, or --ungroup") }
+    let name = (a.name ?? "").trim()
+    if !a.ungroup && name == "" { fail stop("a group needs a non-empty --name") }
+    if a.id is .Some(id) && !is_group_id(id) { fail stop("--id '$id' is not a group id (1-64 of A-Z a-z 0-9 _ -)") }
+    if a.ungroup {
+        let r = c.call(t3.thread_group(t3.ThreadGroupInput { thread_id: .Some(a.thread.clone()), action: .Ungroup }))?
+        if a.json { say_json(r)? } else { say("Ungrouped ${a.thread}.")? }
+        return
+    }
+    let id: str = if a.id is .Some(id) { id.clone() } else { t3.uuid()? }
+    let r = c.call(t3.thread_group(t3.ThreadGroupInput { thread_id: .Some(a.thread.clone()), action: .Group, group: .Some(t3.ThreadGroupInputGroup { id: id.clone(), name: name.clone() }) }))?
+    if a.json { say_json(r)? } else { say("Grouped ${a.thread} in $name ($id).")? }
+}

@@ -1,0 +1,64 @@
+/// The commands for any MCP tool: what there is, and a call.
+namespace t3.cli
+
+@derive(cli.Command)
+priv struct Tools {
+    @cli.Command(value_name: "TEXT", help: "Only tools with this in name or description") search: Option<str>,
+    @cli.Command(help: "Only tools that change nothing") read_only: bool,
+    @cli.Command(value_name: "TOOL", help: "Print this tool with its JSON Schemas") schema: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct Raw {
+    @cli.Command(positional: true, help: "Name of the tool, such as t3_environment_read") tool: str,
+    @cli.Command(positional: true, help: "JSON object, `@file.json`, `-` (stdin) or `key=value` (default: `{}`)") arguments: Option<str>,
+    @cli.Command(short: "p", value_name: "KEY=VALUE", help: "One argument (repeatable); the value is JSON, or else text") param: Vec<str>,
+    @cli.Command(value_name: "SECONDS", help: "How long the server may take") timeout: Option<f64>,
+}
+
+priv fn tools(mut c: t3.Client, a: Tools) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    let all: std.Map<str, t3.ToolInfo> = std.Map.new()
+    for t in c.list_tools()? { all.insert(t.name.clone(), t.clone()) }
+    let names: Vec<str> = [n.clone() for n in all.keys_view()]
+    names.sort()
+    if a.schema is .Some(name) {
+        say_json(all.lookup(name) ?? fail stop("unknown tool '$name'"))?
+        return OK
+    }
+    let found: Vec<t3.ToolInfo> = []
+    let needle = std.text.lower(a.search ?? "")
+    for n in names {
+        let .Some(t) = all.lookup(n) else { continue }
+        if a.read_only && !t.is_read_only() { continue }
+        if std.text.lower(t.name).contains(needle) || std.text.lower(t.description ?? "").contains(needle) { found.push(move t) }
+    }
+    if a.json { say_json(found)?; return OK }
+    for t in found { say("${if t.is_read_only() { "RO" } else { "RW" }}\t${t.name}\t${first_line(t.description ?? "")}")? }
+    OK
+}
+
+/// `key=value`, where the value is JSON if it can be read as such.
+priv fn argument(raw: str) -> (str, std.json.Value) fails { Stop } {
+    let .Some((key, text)) = pair_of(raw) else { fail stop("expected key=value or a JSON object, got '$raw'") }
+    (key, std.json.Value.parse(text) ?? .Str(text))
+}
+
+priv fn call(mut c: t3.Client, a: Raw) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    // A later one replaces an earlier one.
+    let given: Vec<(str, std.json.Value)> = []
+    if a.arguments is .Some(raw) {
+        if raw == "-" || raw.starts_with("@") || raw.starts_with("{") {
+            if read_object(raw, "arguments")? is .Object { keys, values } { for i in 0..keys.len() { given.push((keys[i].clone(), values[i].clone())) } }
+        } else { given.push(argument(raw)?) }
+    }
+    for raw in a.param {
+        let (key, value) = argument(raw)?
+        given = [g.clone() for g in given if g.0 != key]
+        given.push((key, value))
+    }
+    let o = std.json.object()
+    for (k, v) in given { o.push(k, v.clone()) }
+    say_json(c.call_raw(a.tool, o.finish(), millis(a.timeout)?)?)?
+    OK
+}

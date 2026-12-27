@@ -89,7 +89,8 @@ pub struct World {
     // --- HTTP
     pub faults: Vec<Fault> = []
     pub seen: Vec<Seen> = []
-    priv bodies: Vec<str> = []
+    /// Of the answers that nobody has read yet.
+    pub bodies: Vec<str> = []
 }
 
 /// Looks at the world, and changes it.

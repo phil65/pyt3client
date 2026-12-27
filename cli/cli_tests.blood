@@ -1,0 +1,901 @@
+/// Whole command lines, against the environment of [[t3.testing.Fake]].
+namespace t3.cli
+
+const NOW: str = "2026-01-01T00:00:00Z"
+const LINK: str = "{\"environmentId\":\"env-vps\",\"label\":\"VPS\",\"urls\":[\"https://vps.example\"],\"access\":\"auto\",\"linkedAt\":\"2026-12-08T00:00:00Z\",\"expiresAt\":\"2027-01-07T00:00:00Z\"}"
+
+/// What a command needs, all in memory.
+bundle Desk = { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Signals.Test, t3.testing.Fake }
+
+priv struct Said { code: u8, out: str, err: str }
+
+/// Runs `t3b` with these arguments.
+priv fn t3b(args: Vec<str>) -> Said
+    needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+    std.sys.Env.Test.clear_args()
+    for a in args { std.sys.Env.Test.push_arg(a) }
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let code = run()
+    Said { code, out: std.sys.Stdio.Capture.stdout_text() ?? "", err: std.sys.Stdio.Capture.stderr_text() ?? "" }
+}
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+/// The value at a path such as `wait.status`, as text; list items go by number.
+priv fn at(v: std.json.Value, path: str) -> str {
+    let here = v.clone()
+    for step in path.split(".") {
+        let next: Option<std.json.Value> = if (try std.num.parse_u64(step)).ok() is .Some(i) { if here.at_view(i) is .Some(x) { .Some(x.to_owned()) } else { .None } }
+            else if here.get_view(step) is .Some(x) { .Some(x.to_owned()) } else { .None }
+        here = next ?? return "-"
+    }
+    shown(here)
+}
+
+priv fn saved(token: str, days: i64) -> t3.Credentials needs { std.sys.Clock } {
+    t3.Credentials {
+        base_url: t3.testing.URL.clone(), environment_id: "env-1", access_token: token.clone(), expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + days * 86_400_000_000_000 },
+        scopes: ["orchestration:read", "orchestration:operate"], access: .Auto, client_id: "client-1",
+    }
+}
+
+priv fn saved_native(token: str) -> t3.NativeCredentials needs { std.sys.Clock } {
+    t3.NativeCredentials { base_url: t3.testing.URL.clone(), access_token: token.clone(), expires_at: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 86_400_000_000_000 }, scopes: [] }
+}
+
+/// Saves the sign-in `home`.
+priv fn log_in() needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock } fails { t3.credentials.StoreError } {
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+    let _ = t3.credentials.update("home", .Some(saved(t3.testing.TOKEN, 30)))?
+}
+
+priv fn log_in_native() needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock } fails { t3.credentials.StoreError } {
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+    let _ = t3.credentials.update_native("home", .Some(saved_native("bearer-1")))?
+}
+
+priv fn a_project(id: str, root: str) -> str {
+    "{\"id\":\"$id\",\"title\":\"$id\",\"workspaceRoot\":${std.json.encode(root)},\"defaultModelSelection\":null,\"scripts\":[],\"createdAt\":\"$NOW\",\"updatedAt\":\"$NOW\",\"deletedAt\":null}"
+}
+
+priv fn a_thread(status: str, more: str = "") -> str {
+    "{\"threadId\":\"t1\",\"projectId\":\"p1\",\"title\":\"ping\",\"createdBy\":\"agent\",\"creationSource\":\"mcp\",\"status\":\"$status\",\"latestRunId\":\"r1\",\"activeRunId\":null,\"providerInstanceId\":\"claudeAgent\",\"model\":\"claude-haiku-5-5\",\"runtimeMode\":\"auto\",\"interactionMode\":\"default\",\"runCount\":1,\"itemCount\":2,\"archived\":false,\"settled\":false,\"createdAt\":\"$NOW\",\"updatedAt\":\"$NOW\"$more}"
+}
+
+priv fn an_item(position: u64, kind: str, text: str, more: str = "") -> str {
+    "{\"position\":$position,\"itemId\":\"i$position\",\"runId\":\"r1\",\"type\":\"$kind\",\"status\":\"completed\",\"text\":${std.json.encode(text)},\"updatedAt\":\"$NOW\"${if more != "" { more } else { ",\"textTruncated\":false" }}}"
+}
+
+priv fn a_read(thread: str, items: Vec<str>, more: str = "") -> str {
+    t3.testing.ok("{\"thread\":$thread,\"recentRuns\":[],\"items\":[${std.text.join(items, ",")}],\"nextPosition\":null,\"hasMore\":false$more}")
+}
+
+priv fn a_wait(status: str, timed_out: bool = false, run: str = "r1") -> str { t3.testing.ok("{\"threadId\":\"t1\",\"runId\":\"$run\",\"status\":\"$status\",\"timedOut\":$timed_out}") }
+
+priv fn projects_are(all: Vec<str>) needs { t3.testing.Control } { t3.testing.answer("t3_project_list", t3.testing.ok("{\"projects\":[${std.text.join(all, ",")}],\"nextCursor\":null}")) }
+
+/// The projects `p1` and `p2`, and a thread that says PONG.
+priv fn serve() needs { t3.testing.Control } {
+    projects_are([a_project("p1", "/srv/app"), a_project("p2", "/srv/app/packages/lib")])
+    t3.testing.answer("t3_thread_launch", t3.testing.ok("{\"threadId\":\"t1\",\"projectId\":\"p1\",\"modelSelection\":{\"instanceId\":\"claudeAgent\",\"model\":\"claude-haiku-5-5\"},\"runId\":\"r1\",\"status\":\"starting\"}"))
+}
+
+priv fn pong() needs { t3.testing.Control } { t3.testing.answer("t3_thread_read", a_read(a_thread("completed"), [an_item(0, "user_message", "Say PONG"), an_item(1, "assistant_message", "PONG")])) }
+
+/// The arguments of the last call of this tool.
+priv fn last(tool: str) -> str needs { t3.testing.Control } {
+    let all = t3.testing.calls_of(tool)
+    if all.len() > 0 { all[all.len() - 1].clone() } else { "-" }
+}
+
+priv fn line_count(text: str) -> u64 {
+    let n: u64 = 0
+    let bytes: [u8] = text
+    for b in bytes { if b == '\n' { n += 1 } }
+    n
+}
+
+// --- Signing in ---------------------------------------------------------------------------------
+
+test "signing in saves the token" {
+    provide { Desk } {
+        let r = t3b(["login", t3.testing.URL, "PLAINCODE", "--access", "auto"])
+        assert r.code == 0 && r.out == "Signed in to test (http://t3.test) as auto, valid until 1970-01-31.\n"
+        let c = t3.credentials.load()?.get("test")?
+        assert c.access_token == "mcp-token" && c.environment_id == "env-1"
+        let wrong = t3b(["login", t3.testing.URL, "WRONG"])
+        assert wrong.code == 1 && wrong.err.starts_with("error: auth: ")
+        assert t3b(["login", t3.testing.URL, "PLAINCODE", "--access", "bogus"]).code == 2
+        let j = json(t3b(["login", t3.testing.URL, "PLAINCODE", "--json"]).out)
+        assert at(j, "alias") == "test" && at(j, "path") == "/config/pyt3client/credentials.json" && at(j, "expired") == "false"
+    }
+}
+
+test "no command prints a token" {
+    provide { Desk } {
+        log_in()?
+        log_in_native()?
+        let r = t3b(["envs", "--json"])
+        assert r.code == 0 && at(json(r.out), "home.url") == t3.testing.URL && at(json(r.out), "home.native.expired") == "false"
+        assert !r.out.contains(t3.testing.TOKEN) && !r.out.contains("bearer-1")
+    }
+}
+
+test "choosing an environment" {
+    provide { Desk } {
+        assert t3b(["projects"]).err.contains("t3b login <url> <pairing-code>")
+        log_in()?
+        let _ = t3.credentials.update("work", .Some(saved(t3.testing.TOKEN, 30)))?
+        serve()
+        let r = t3b(["projects"])
+        assert r.code == 1 && r.err.contains("home, work")
+        assert t3b(["--env", "work", "projects"]).code == 0
+        std.sys.Env.Test.set("PYT3_ENV", "home")
+        assert t3b(["projects"]).code == 0
+        assert t3b(["--env", "nope", "projects"]).code == 1
+    }
+}
+
+test "an expired sign-in is refused without a request" {
+    provide { Desk } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+        let _ = t3.credentials.update("home", .Some(saved("x", -1)))?
+        let r = t3b(["projects"])
+        assert r.code == 1 && r.err.contains("expired") && r.err.contains("t3b login") && t3.testing.Control.world().seen.len() == 0
+    }
+}
+
+test "a token that the server does not take" {
+    provide { Desk } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+        let _ = t3.credentials.update("home", .Some(saved("revoked", 1)))?
+        let r = t3b(["projects"])
+        assert r.code == 1 && r.err.contains("t3b login")
+    }
+}
+
+test "another environment at the address is refused" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.Control.set(t3.testing.World { environment_id: "env-other" })
+        let r = t3b(["projects"])
+        assert r.code == 1 && r.err.contains("env-other")
+        for s in t3.testing.Control.world().seen { assert !s.url.contains("/mcp") }
+    }
+}
+
+test "signing out revokes what it can" {
+    provide { Desk } {
+        log_in()?
+        let r = t3b(["logout"])
+        assert r.code == 0 && r.out == "Revoked and forgot home.\n" && t3.testing.Control.world().revoked == [t3.testing.TOKEN.clone()]
+        assert t3.credentials.load()?.len() == 0
+    }
+    provide { Desk } {
+        log_in()?
+        t3.testing.Control.set(t3.testing.World { revocation: false })
+        assert t3b(["logout"]).out == "Forgot home. The token stays valid until revoked in T3 Code.\n"
+    }
+    provide { Desk } {
+        log_in()?
+        log_in_native()?
+        assert t3b(["logout"]).out == "Revoked the MCP token and forgot home. The native token stays valid until revoked in T3 Code.\n"
+        assert t3.credentials.load_native()?.len() == 0
+    }
+}
+
+test "signing out of a native sign-in alone" {
+    let cases: Vec<Vec<str>> = [["logout", "box"], ["--env", "box", "logout"], ["logout"]]
+    for line in cases {
+        provide { Desk } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+            let _ = t3.credentials.update_native("box", .Some(saved_native("n")))?
+            let r = t3b(line)
+            assert r.code == 0 && r.out.starts_with("Forgot box. The native token stays valid") && t3.testing.Control.world().revoked.len() == 0
+            assert t3.credentials.load_native()?.len() == 0
+        }
+    }
+}
+
+test "signing out asks when there are two" {
+    provide { Desk } {
+        log_in()?
+        let _ = t3.credentials.update_native("box", .Some(saved_native("n")))?
+        let r = t3b(["logout"])
+        assert r.code == 1 && r.err.contains("box, home")
+        assert t3.credentials.load()?.len() == 1 && t3.credentials.load_native()?.len() == 1
+        let out = t3b(["envs"]).out
+        assert out == "box\thttp://t3.test\t-\tuntil 1970-01-02\t-\tnative\nhome\thttp://t3.test\tauto\tuntil 1970-01-31\tenv-1\t-\n"
+        let j = json(t3b(["envs", "--json"]).out)
+        assert at(j, "box.url") == t3.testing.URL && at(j, "home.native") == "-"
+    }
+}
+
+test "the native sign-in joins that for MCP" {
+    provide { Desk } {
+        log_in()?
+        let r = t3b(["login-native", t3.testing.URL, "GOOD"])
+        assert r.code == 0 && r.out == "Signed in natively to home (http://t3.test), valid until 1970-01-01.\n"
+        assert t3.credentials.load_native()?.get("home")?.access_token == "bearer-1" && t3.credentials.load()?.get("home")?.access_token == t3.testing.TOKEN
+        let used = t3b(["login-native", t3.testing.URL, "USED"])
+        assert used.code == 1 && used.err.contains("refused")
+    }
+}
+
+/// Makes the server another environment, with the label `box`.
+priv fn become(host: str, id: str) -> str needs { t3.testing.Control } {
+    t3.testing.Control.set(t3.testing.World { base_url: "http://$host.test", environment_id: "env-$id", label: "box" })
+    "http://$host.test"
+}
+
+test "environments with the same label get names of their own" {
+    provide { Desk } {
+        assert t3b(["login", become("a", "a"), "PLAINCODE"]).out.starts_with("Signed in to box ")
+        assert t3b(["login", become("b", "b"), "PLAINCODE"]).out.starts_with("Signed in to box-2 ")
+        assert t3b(["login", become("a", "a"), "PLAINCODE"]).out.starts_with("Signed in to box ")
+        assert t3.credentials.load()?.len() == 2
+        // The same environment at another address, and one without a sign-in for MCP.
+        assert t3b(["login-native", become("b-alt", "b"), "GOOD"]).out.starts_with("Signed in natively to box-2 ")
+        assert t3b(["login-native", become("c", "c"), "GOOD"]).out.starts_with("Signed in natively to box-3 ")
+        let r = t3b(["login", become("c", "c"), "PLAINCODE", "--name", "box"])
+        assert r.code == 0 && r.err == "note: replaced saved sign-in for 'box' (http://a.test).\n" && t3.credentials.load()?.get("box")?.environment_id == "env-c"
+    }
+}
+
+test "a second sign-in with a name stays" {
+    provide { Desk } {
+        let _ = t3b(["login", become("a", "a"), "PLAINCODE", "--name", "a-readonly", "--access", "read-only"])
+        assert t3b(["login", become("a", "a"), "PLAINCODE"]).out.starts_with("Signed in to box ")
+        assert t3b(["login", become("a", "a"), "PLAINCODE"]).out.starts_with("Signed in to box ")
+        assert t3.credentials.load()?.get("a-readonly")?.access is .ReadOnly
+        // A native sign-in for b under the name of a.
+        let _ = t3.credentials.update_native("box", .Some(t3.NativeCredentials { base_url: "http://b.test", access_token: "n", expires_at: std.time.Timestamp { ns: 86_400_000_000_000 }, scopes: [] }))?
+        assert t3b(["login", become("b", "b"), "PLAINCODE"]).out.starts_with("Signed in to box-2 ")
+        assert t3.credentials.load()?.get("box")?.environment_id == "env-a"
+    }
+}
+
+// --- Threads ------------------------------------------------------------------------------------
+
+test "starting a thread from stdin, and waiting for the reply" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        pong()
+        t3.testing.answer("t3_thread_wait", a_wait("completed"))
+        std.sys.Stdio.Capture.feed_text("Say PONG\nplease")
+        let r = t3b(["start", "/srv/app/packages/lib/src", "-", "--provider", "claudeAgent", "--model", "claude-haiku-5-5", "--option", "effort=high", "--option", "fast=true", "--wait"])
+        assert r.code == 0 && r.out == "PONG\n"
+        // The deepest project around the path counts, and the title is the first line.
+        assert last("t3_thread_launch") == "{\"projectId\":\"p2\",\"title\":\"Say PONG\",\"modelSelection\":{\"instanceId\":\"claudeAgent\",\"model\":\"claude-haiku-5-5\",\"options\":[{\"id\":\"effort\",\"value\":\"high\"},{\"id\":\"fast\",\"value\":true}]},\"message\":\"Say PONG\\nplease\"}"
+    }
+}
+
+test "the exit code tells how a run ended" {
+    for c in [("completed", false, 0u8), ("failed", false, 1), ("cancelled", false, 1), ("interrupted", false, 1), ("waiting", false, 2), ("running", true, 3)] {
+        provide { Desk } {
+            log_in()?
+            serve()
+            pong()
+            t3.testing.answer("t3_thread_wait", a_wait(c.0, c.1))
+            assert t3b(["wait", "t1", "--run", "r1", "--timeout", "0"]).code == c.2
+            let r = t3b(["start", "p1", "hi", "--wait", "--timeout", "0", "--json"])
+            assert r.code == c.2 && at(json(r.out), "wait.status") == c.0
+        }
+    }
+}
+
+test "a pending request ends a wait with 2" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        t3.testing.answer("t3_thread_wait", a_wait("running", true))
+        t3.testing.answer("t3_thread_read", a_read(a_thread("running", ",\"pendingRequestCount\":1"), []))
+        assert t3b(["wait", "t1", "--timeout", "0.1"]).code == 2
+        let r = t3b(["start", "p1", "hi", "--wait", "--timeout", "0.1", "--json"])
+        assert r.code == 2 && at(json(r.out), "reply") == "null" && at(json(r.out), "wait.needsInput") == "true"
+    }
+}
+
+test "a refusal, and a project that is not there" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        t3.testing.answer("t3_thread_read", t3.testing.refusal("thread_not_found", "Thread nope is no longer available."))
+        let r = t3b(["show", "nope"])
+        assert r.code == 1 && r.err == "error: thread_not_found: Thread nope is no longer available.\n"
+        let gone = t3b(["start", "/elsewhere", "hi"])
+        assert gone.code == 1 && gone.err.contains("no project")
+        t3.testing.answer("t3_thread_interrupt", t3.testing.refusal("capability_denied", "Not allowed."))
+        assert t3b(["interrupt", "t1"]).err == "error: capability_denied: Not allowed.\nhint: Run `t3b login <url> <pairing-code>` again.\n"
+    }
+}
+
+test "showing a thread" {
+    provide { Desk } {
+        log_in()?
+        pong()
+        let r = t3b(["show", "t1", "--limit", "5"])
+        assert r.code == 0 && r.out == "ping  [completed]  claudeAgent/claude-haiku-5-5\nt1  auto/default\n\n[user] Say PONG\n[assistant] PONG\n" && r.err == ""
+        assert last("t3_thread_read") == "{\"threadId\":\"t1\",\"view\":\"messages\",\"beforePosition\":9007199254740991,\"limit\":5}"
+        assert t3b(["show", "t1", "--limit", "0"]).code == 2
+    }
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer_once("t3_thread_read", a_read("{\"threadId\":\"t1\",\"title\":\"Fix bug\"}", []))
+        t3.testing.answer("t3_thread_read", a_read(a_thread("failed", ",\"lastErrorClass\":\"usage_limit\",\"usageLimitResetAt\":\"$NOW\""), []))
+        assert t3b(["show", "t1"]).out == "Fix bug  [?]  ?/?\nt1  ?/?\n\n"
+        assert t3b(["show", "t1"]).out.contains("\nerror: usage_limit, resets at $NOW\n")
+    }
+}
+
+test "where a new thread works" {
+    let ways: Vec<(Vec<str>, str)> = [(["start", "p1", "hi"], ""), (["start", "p1", "hi", "--local"], ",\"workspaceStrategy\":{\"type\":\"root\"}"), (["start", "p1", "hi", "--worktree", "main"], ",\"workspaceStrategy\":{\"type\":\"worktree\",\"baseRef\":\"main\"}")]
+    for c in ways {
+        provide { Desk } {
+            log_in()?
+            serve()
+            assert t3b(c.0).out == "t1\n"
+            assert last("t3_thread_launch") == "{\"projectId\":\"p1\",\"title\":\"hi\"${c.1},\"message\":\"hi\"}"
+        }
+    }
+    let cases: Vec<Vec<str>> = [["--local", "--worktree", "main"], ["--local", "--branch", "x"], ["--branch", "x"], ["--provider", "x"], ["--option", "a=b"]]
+    for more in cases {
+        provide { Desk } {
+            log_in()?
+            let line: Vec<str> = ["start", "p1", "hi"]
+            for m in more { line.push(m.clone()) }
+            assert t3b(line).code == 1 && t3.testing.Control.world().calls.len() == 0
+        }
+    }
+}
+
+test "a typed result" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        pong()
+        t3.testing.answer("t3_thread_wait", a_wait("completed"))
+        assert t3b(["start", "p1", "Return JSON", "--output-schema", "{\"type\":\"object\"}"]).code == 0
+        assert last("t3_thread_launch").ends_with("\"outputSchema\":{\"type\":\"object\"}}")
+        // It completed, but without the result.
+        let r = t3b(["start", "p1", "Count TODOs", "--wait", "--output-schema", "{\"type\":\"object\"}"])
+        assert r.code == 1 && r.out == "PONG\n" && r.err == "t1: completed without the requested output\n"
+        assert t3b(["start", "p1", "x", "--output-schema", "[]"]).err == "error: output schema must be a JSON object\n"
+    }
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer("t3_thread_wait", t3.testing.ok("{\"threadId\":\"t1\",\"runId\":\"r1\",\"status\":\"completed\",\"timedOut\":false,\"output\":{\"answer\":42}}"))
+        let r = t3b(["wait", "t1", "--until-output", "--json"])
+        assert r.code == 0 && at(json(r.out), "output.answer") == "42"
+    }
+}
+
+test "the reply of an earlier run is not printed" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer("t3_thread_send", t3.testing.ok("{\"threadId\":\"t1\",\"messageId\":\"m2\",\"runId\":\"r2\",\"status\":\"starting\",\"delivery\":\"started\"}"))
+        t3.testing.answer_once("t3_thread_wait", a_wait("failed", false, "r2"))
+        t3.testing.answer_once("t3_thread_wait", a_wait("failed", false, "r2"))
+        t3.testing.answer("t3_thread_wait", a_wait("completed", false, "r2"))
+        t3.testing.answer("t3_thread_read", a_read(a_thread("failed"), [an_item(0, "assistant_message", "OLD ANSWER")]))
+        let r = t3b(["send", "t1", "new question", "--wait"])
+        assert r.code == 1 && r.out == "" && r.err == "t1: failed\n"
+        assert at(json(t3b(["send", "t1", "new question", "--wait", "--json"]).out), "reply") == "null"
+        assert t3b(["send", "t1", "new question", "--wait"]).out == ""
+        assert t3b(["send", "t1", "x", "--mode", "steer", "--fresh"]).out == "r2\tstarting\n"
+        assert last("t3_thread_send") == "{\"threadId\":\"t1\",\"message\":\"x\",\"mode\":\"steer\",\"freshContext\":true}"
+    }
+}
+
+/// A piece of a text of 500 times A and then B.
+priv fn part(from: u64, to: u64) -> str {
+    let s = ""
+    for i in from..to { s.push(if i < 500 { "A" } else { "B" }) }
+    s
+}
+
+test "long messages are read in full" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        t3.testing.answer("t3_thread_wait", a_wait("completed"))
+        for (from, to) in [(500u64, 900u64), (900, 1200)] {
+            let more: str = if to < 1200 { ",\"textTruncated\":true,\"nextTextOffset\":$to" } else { ",\"textTruncated\":false" }
+            t3.testing.answer_when("t3_thread_read", "\"textOffset\":$from,", a_read(a_thread("completed"), [an_item(1, "assistant_message", part(from, to), more)]))
+        }
+        t3.testing.answer("t3_thread_read", a_read(a_thread("completed"), [an_item(1, "assistant_message", part(0, 500), ",\"textTruncated\":true,\"nextTextOffset\":500")], ",\"note\":\"Text was cut off.\""))
+        assert t3b(["start", "p1", "hi", "--wait"]).out == "${part(0, 1200)}\n"
+        let r = t3b(["show", "t1"])
+        assert r.out.ends_with("[assistant] ${part(0, 1200)}\n") && r.err == ""
+    }
+}
+
+test "listing threads follows the pages" {
+    provide { Desk } {
+        log_in()?
+        // A page holds at most 32, whatever the limit.
+        for from in [0u64, 32, 64, 96, 128] {
+            let to = std.num.min(from + 32, 130)
+            let rows: Vec<str> = [a_thread("idle").replace("\"threadId\":\"t1\"", "\"threadId\":\"t$i\"") for i in from..to]
+            let page = t3.testing.ok("{\"projectId\":null,\"currentThreadId\":null,\"threads\":[${std.text.join(rows, ",")}],\"nextCursor\":${if to < 130 { "$to" } else { "null" }},\"total\":130}")
+            if from > 0 { t3.testing.answer_when("t3_thread_list", "\"cursor\":$from,", page) } else { t3.testing.answer_when("t3_thread_list", "{\"allProjects\":true,\"limit\"", page) }
+        }
+        let r = t3b(["threads"])
+        assert r.code == 0 && line_count(r.out) == 50 && r.err == "… 80 more (raise --limit)\n"
+        let all = json(t3b(["threads", "--limit", "200", "--json"]).out)
+        assert at(all, "threads.129.threadId") == "t129" && at(all, "threads.130") == "-" && at(all, "nextCursor") == "null"
+        for ask in t3.testing.calls_of("t3_thread_list") { assert !ask.contains("\"limit\":200") }
+    }
+}
+
+test "searching threads" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer("t3_thread_search", t3.testing.ok("{\"currentThreadId\":null,\"matches\":[{\"threadId\":\"t1\",\"projectId\":\"p1\",\"title\":\"ping\",\"source\":\"title\",\"snippet\":\"a ping\"}]}"))
+        let cases: Vec<Vec<str>> = [["--status", "failed"], ["--archived"], ["--all"]]
+        for more in cases {
+            let line: Vec<str> = ["threads", "--search", "foo"]
+            for m in more { line.push(m.clone()) }
+            let r = t3b(line)
+            assert r.code == 1 && r.err.contains("--search")
+        }
+        assert t3b(["threads", "--search", "ping"]).out == "t1\tping\t[title]  a ping\n"
+    }
+}
+
+test "questions and answers" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer_when("t3_pending_request", "\"list\"", t3.testing.text_only("{\"requestIds\":[\"req-1\"]}"))
+        t3.testing.answer_when("t3_pending_request", "\"read\"", t3.testing.text_only("{\"requestId\":\"req-1\",\"questions\":[{\"id\":\"color\",\"header\":\"Color\",\"question\":\"Which color?\",\"options\":[{\"label\":\"Red\",\"description\":\"warm\",\"value\":\"red\"}]}]}"))
+        t3.testing.answer_when("t3_pending_request", "\"respond\"", t3.testing.text_only("{\"sequence\":7}"))
+        assert t3b(["pending", "t1"]).out == "request req-1\n  color: Which color?\n    - Red = red: warm\n"
+        assert t3b(["answer", "t1", "req-1", "color=red", "toppings=a", "toppings=b"]).out == "Answered.\n"
+        assert last("t3_pending_request") == "{\"action\":\"respond\",\"threadId\":\"t1\",\"requestId\":\"req-1\",\"answers\":{\"color\":\"red\",\"toppings\":[\"a\",\"b\"]}}"
+        assert t3b(["answer", "t1", "req-1", "red"]).code == 1
+    }
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer("t3_pending_request", t3.testing.text_only("{\"requestIds\":[]}"))
+        t3.testing.answer("t3_thread_read", a_read(a_thread("running", ",\"pendingRequestCount\":1"), []))
+        let r = t3b(["pending", "t1"])
+        assert r.code == 0 && r.out.contains("approval") && r.out.contains("t3b watch t1")
+    }
+}
+
+test "managing threads" {
+    provide { Desk } {
+        log_in()?
+        let ok = t3.testing.text_only("{\"ok\":true}")
+        for tool in ["t3_thread_configure", "t3_thread_organize", "t3_thread_transfer", "t3_queue"] { t3.testing.answer(tool, ok) }
+        t3.testing.answer("t3_thread_update", t3.testing.ok("{\"threadId\":\"t1\",\"action\":\"rename\",\"commandId\":\"c1\",\"sequence\":1,\"title\":\"Better title\",\"updatedAt\":\"$NOW\"}"))
+        t3.testing.answer("t3_thread_group", t3.testing.ok("{\"sequence\":4}"))
+        t3.testing.answer("t3_thread_force_stop", t3.testing.ok("{\"outcome\":\"shared\",\"sharedWithThreadIds\":[\"t9\"]}"))
+        assert t3b(["thread", "configure", "t1", "--provider", "claudeAgent", "--model", "claude-sonnet-4-5"]).code == 0
+        assert last("t3_thread_configure") == "{\"threadId\":\"t1\",\"modelSelection\":{\"instanceId\":\"claudeAgent\",\"model\":\"claude-sonnet-4-5\"}}"
+        assert t3b(["thread", "rename", "t1", "Better title"]).out == "t1\tBetter title\n"
+        assert t3b(["thread", "organize", "t1", "archive"]).out == "t1: archive\n" && last("t3_thread_organize") == "{\"threadId\":\"t1\",\"action\":\"archive\"}"
+        assert at(json(t3b(["thread", "queue", "t1"]).out), "ok") == "true" && last("t3_queue") == "{\"action\":\"list\",\"threadId\":\"t1\"}"
+        // `null` moves it to the end.
+        assert t3b(["thread", "queue", "t1", "reorder", "--run", "q1"]).code == 0 && last("t3_queue") == "{\"action\":\"reorder\",\"threadId\":\"t1\",\"queuedRunId\":\"q1\",\"beforeRunId\":null}"
+        assert t3b(["thread", "queue", "t1", "promote_to_steer", "--run", "q1"]).code == 0 && last("t3_queue") == "{\"action\":\"promote_to_steer\",\"threadId\":\"t1\",\"queuedRunId\":\"q1\"}"
+        assert t3b(["thread", "transfer", "t1", "fork", "--title", "Forked"]).code == 0 && last("t3_thread_transfer") == "{\"action\":\"fork\",\"threadId\":\"t1\",\"title\":\"Forked\"}"
+        assert t3b(["thread", "group", "t1", "--name", "release", "--id", "g-1"]).out == "Grouped t1 in release (g-1).\n"
+        assert last("t3_thread_group") == "{\"threadId\":\"t1\",\"action\":\"group\",\"group\":{\"id\":\"g-1\",\"name\":\"release\"}}"
+        assert t3b(["thread", "group", "t1", "--name", "new"]).code == 0 && at(json(last("t3_thread_group")), "group.id").len() == 36
+        assert t3b(["thread", "group", "t1", "--ungroup"]).out == "Ungrouped t1.\n" && last("t3_thread_group") == "{\"threadId\":\"t1\",\"action\":\"ungroup\"}"
+        assert t3b(["thread", "group", "t1", "--ungroup", "--name", "x"]).err.contains("--ungroup")
+        assert t3b(["thread", "group", "t1", "--name", "x", "--id", ""]).err.contains("is not a group id")
+        assert t3b(["thread", "group", "t1", "--name", " "]).err.contains("non-empty --name")
+        assert t3b(["thread", "force-stop", "t1", "r1"]).out == "shared (process shared with t9)\n" && last("t3_thread_force_stop") == "{\"threadId\":\"t1\",\"runId\":\"r1\"}"
+    }
+}
+
+// --- Projects and the environment ---------------------------------------------------------------
+
+test "projects as JSON" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        let j = json(t3b(["projects", "--json"]).out)
+        assert at(j, "0.workspaceRoot") == "/srv/app" && at(j, "1.workspaceRoot") == "/srv/app/packages/lib"
+        assert t3b(["projects"]).out == t3b(["project", "list"]).out
+    }
+}
+
+test "a path of a project is one of the server" {
+    for c in [("c:\\src\\app\\lib", "win"), ("C:\\src\\app", "win"), ("/srv/app/lib", "posix"), ("/src/app", ""), ("/srv/app/../other", ""), ("\\\\Host\\Share\\x", "unc")] {
+        provide { Desk } {
+            log_in()?
+            projects_are([a_project("win", "C:\\src\\app"), a_project("posix", "/srv/app"), a_project("unc", "\\\\host\\share")])
+            t3.testing.answer("t3_thread_launch", t3.testing.ok("{\"threadId\":\"t1\",\"projectId\":\"x\",\"modelSelection\":{\"instanceId\":\"a\",\"model\":\"b\"},\"runId\":null}"))
+            let r = t3b(["start", c.0.clone(), "hi"])
+            if c.1 == "" { assert r.code == 1 && r.err.contains("no project") && last("t3_thread_launch") == "-" }
+            else { assert r.code == 0 && at(json(last("t3_thread_launch")), "projectId") == c.1 }
+        }
+    }
+}
+
+/// The same as [[t3b]] on the real file system.
+priv fn there(args: Vec<str>) -> u8
+    needs { http.Client, t3.Sockets, std.sys.Stdio, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+    std.sys.Env.Test.clear_args()
+    for a in args { std.sys.Env.Test.push_arg(a) }
+    run()
+}
+
+test "a mistyped ID never means the current folder" {
+    provide { std.sys.Host } {
+        let here = std.sys.Fs.resolve(".")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Signals.Test, t3.testing.Fake } {
+            let folder = std.r#test.TempDir.with_prefix("t3b")?
+            defer std.r#test.TempDir.close(move folder) ?? ()
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", folder.path())
+            let _ = t3.credentials.update("home", .Some(saved(t3.testing.TOKEN, 30)))?
+            projects_are([a_project("p1", here), a_project("p2", "/srv/app")])
+            for tool in ["t3_project_delete", "t3_project_update"] { t3.testing.answer(tool, t3.testing.ok(a_project("p1", here))) }
+            t3.testing.answer("t3_thread_launch", t3.testing.ok("{\"threadId\":\"t1\",\"projectId\":\"p1\",\"modelSelection\":{\"instanceId\":\"a\",\"model\":\"b\"},\"runId\":null}"))
+            assert there(["project", "delete", "p-typo", "--force"]) == 1 && there(["start", "p-stale", "hi"]) == 1
+            assert last("t3_project_delete") == "-" && last("t3_thread_launch") == "-"
+            assert there(["start", ".", "hi"]) == 0 && at(json(last("t3_thread_launch")), "projectId") == "p1"
+            // Deleting and changing want the project's own folder.
+            assert there(["project", "delete", "$here/sub", "--force"]) == 1 && there(["project", "update", "$here/sub", "--title", "x"]) == 1
+            assert there(["project", "delete", here, "--force"]) == 0
+        }
+    }
+}
+
+test "managing projects" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        for tool in ["t3_project_read", "t3_project_create", "t3_project_update", "t3_project_delete"] { t3.testing.answer(tool, t3.testing.ok(a_project("p1", "/srv/app"))) }
+        t3.testing.answer("t3_project_clone", t3.testing.ok("{\"cwd\":\"/srv/cloned\",\"remoteUrl\":\"https://git.test/a/b.git\",\"repository\":null}"))
+        t3.testing.answer("t3_worktree_list", t3.testing.ok("{\"isAtRepositoryRoot\":true,\"refs\":[{\"name\":\"main\",\"current\":true,\"isDefault\":true,\"worktreePath\":\"/srv/app\"}],\"isRepo\":true,\"hasPrimaryRemote\":true,\"nextCursor\":null,\"totalCount\":1}"))
+        assert t3b(["project", "show", "p1"]).out == "p1  (p1)\nroot:  /srv/app\n"
+        assert t3b(["project", "create", "Demo", "/srv/demo", "--create-dir"]).code == 0
+        assert last("t3_project_create") == "{\"title\":\"Demo\",\"workspaceRoot\":\"/srv/demo\",\"createWorkspaceRootIfMissing\":true}"
+        assert t3b(["project", "update", "p1", "--title", "Renamed", "--pin", "--unarchive"]).code == 0
+        assert last("t3_project_update") == "{\"projectId\":\"p1\",\"title\":\"Renamed\",\"pinned\":true,\"archived\":false}"
+        assert t3b(["project", "delete", "p1", "--force"]).out == "Deleted p1 (p1).\n" && last("t3_project_delete") == "{\"projectId\":\"p1\",\"force\":true}"
+        assert t3b(["project", "clone", "/srv/cloned", "--url", "https://git.test/a/b.git"]).out == "/srv/cloned\thttps://git.test/a/b.git\n"
+        assert t3b(["project", "clone", "/srv/cloned"]).code == 1
+        assert t3b(["project", "worktrees"]).out == "* main\t/srv/app\n"
+    }
+}
+
+test "the environment and the servers of its agents" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer("t3_environment_read", t3.testing.ok("{\"environmentId\":\"env-1\",\"label\":\"box\",\"serverVersion\":\"0.1.15\",\"platform\":{\"os\":\"linux\",\"arch\":\"x64\",\"machine\":\"laptop\"},\"preferences\":{\"defaultThreadEnvMode\":\"local\",\"backgroundActivity\":{\"profile\":\"balanced\"},\"sourceControlWritingStyle\":{\"mode\":\"default\",\"followChangeRequestTemplates\":true,\"customInstructions\":\"\",\"truncated\":false}},\"machine\":{\"pressure\":{\"cpu\":\"none\",\"memory\":\"none\",\"io\":\"none\",\"disk\":\"none\"},\"cpuCount\":8,\"cpuUsedPercent\":12.5,\"memoryAvailableGb\":16,\"memoryTotalGb\":32,\"diskFreeGb\":100}}"))
+        t3.testing.answer("t3_mcp_servers_read", t3.testing.ok("{\"servers\":{\"docs\":{\"url\":\"https://docs.example/mcp\"},\"a\":{\"command\":\"npx\",\"args\":[\"x\"],\"enabled\":false}}}"))
+        t3.testing.answer("t3_mcp_server_update", t3.testing.ok("{\"servers\":{}}"))
+        let info = t3b(["env", "info"]).out
+        assert info.starts_with("box  (env-1)\nversion:  0.1.15\nplatform: linux/x64 (laptop)\nenv mode: local\npressure: cpu=none mem=none io=none disk=none  (cpus=8")
+        assert t3b(["mcp", "list"]).out == "a\t[disabled]\tnpx x\ndocs\t[enabled]\thttps://docs.example/mcp\n"
+        assert t3b(["mcp", "set", "local", "--command", "npx", "--arg", "server", "--arg", "-y"]).out == "Saved MCP server 'local' (0 total).\n"
+        assert last("t3_mcp_server_update") == "{\"name\":\"local\",\"server\":{\"command\":\"npx\",\"args\":[\"server\",\"-y\"]}}"
+        assert t3b(["mcp", "remove", "local"]).code == 0 && last("t3_mcp_server_update") == "{\"name\":\"local\",\"server\":null}"
+        assert t3b(["mcp", "set", "docs", "{\"command\":\"npx\"}", "--disabled"]).code == 0
+        assert last("t3_mcp_server_update") == "{\"name\":\"docs\",\"server\":{\"enabled\":false,\"command\":\"npx\"}}"
+        let before = t3.testing.calls_of("t3_mcp_server_update").len()
+        assert t3b(["mcp", "set", "docs", "{\"command\":\"npx\",\"disabled\":true}"]).err == "error: unknown key(s) in MCP server config: disabled\n"
+        let cases: Vec<Vec<str>> = [["{\"command\":\"npx\"}", "--url", "https://example.com"], ["--url", "https://example.com", "--command", "npx"], ["{\"command\":\"npx\",\"args\":\"no list\"}"], []]
+        for more in cases {
+            let line: Vec<str> = ["mcp", "set", "docs"]
+            for m in more { line.push(m.clone()) }
+            assert t3b(line).code == 1
+        }
+        assert t3.testing.calls_of("t3_mcp_server_update").len() == before
+    }
+}
+
+// --- Automation ---------------------------------------------------------------------------------
+
+test "scheduled tasks" {
+    provide { Desk } {
+        log_in()?
+        serve()
+        let task = "{\"scheduledTaskId\":\"st-1\",\"title\":\"Nightly\",\"prompt\":\"Check CI\",\"enabled\":true,\"projectId\":\"p1\",\"boundThreadId\":null,\"freshSession\":false,\"schedule\":{\"type\":\"interval\",\"everyMs\":3600000},\"nextRunAt\":\"$NOW\",\"lastRunStatus\":\"never\"}"
+        t3.testing.answer("list_scheduled_tasks", t3.testing.ok("{\"tasks\":[$task]}"))
+        t3.testing.answer("schedule_task", t3.testing.ok(task))
+        t3.testing.answer("run_scheduled_task_now", t3.testing.ok("{\"taskId\":\"st-1\",\"threadId\":\"t1\",\"link\":null,\"lastRunStatus\":\"running\",\"lastRunError\":null,\"runCount\":1,\"nextRunAt\":\"$NOW\"}"))
+        t3.testing.answer("delete_scheduled_task", t3.testing.ok("{\"scheduledTaskId\":\"st-1\",\"deleted\":true}"))
+        assert t3b(["schedule", "list"]).out == "st-1\t[on]\tinterval\tnever\tnext=$NOW\tNightly\n"
+        assert t3b(["schedule", "list", "--id", "st-1"]).out.ends_with("\n\nCheck CI\n")
+        assert t3b(["schedule", "create", "p1", "Check CI", "--every", "3600"]).out == "st-1\tNightly\n"
+        assert last("schedule_task") == "{\"projectId\":\"p1\",\"prompt\":\"Check CI\",\"schedule\":{\"type\":\"interval\",\"everyMs\":3600000}}"
+        assert t3b(["schedule", "create", "p1", "Check CI", "--at", "09:00", "--weekday", "1", "--weekday", "5"]).code == 0
+        assert last("schedule_task").ends_with("\"schedule\":{\"type\":\"fixed_time\",\"timeOfDay\":\"09:00\",\"weekdays\":[1,5]}}")
+        assert t3b(["schedule", "run", "st-1"]).out == "st-1\tthread=t1\trunning\n" && t3b(["schedule", "delete", "st-1"]).out == "Deleted st-1.\n"
+        let before = t3.testing.calls_of("schedule_task").len()
+        let cases: Vec<Vec<str>> = [["--every", "30"], ["--at", "09:00", "--weekday", "7"], ["--at", "9am"], [], ["--every", "60", "--webhook"]]
+        for more in cases {
+            let line: Vec<str> = ["schedule", "create", "p1", "check"]
+            for m in more { line.push(m.clone()) }
+            assert t3b(line).code != 0
+        }
+        assert t3.testing.calls_of("schedule_task").len() == before
+    }
+}
+
+priv fn a_run(id: str, name: str) -> str {
+    "{\"runId\":\"$id\",\"workflow\":\"$name\",\"version\":1,\"title\":\"x\",\"status\":\"running\",\"detail\":null,\"result\":null,\"pauses\":0,\"retired\":false,\"resumesAt\":null,\"parentRunId\":null,\"parentStep\":null,\"startedAt\":\"$NOW\",\"updatedAt\":\"$NOW\",\"endedAt\":null}"
+}
+
+test "workflows" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.answer_when("t3_workflow", "\"list\"", t3.testing.ok("{\"runs\":[${a_run("wf-1", "deploy")},${a_run("wf-2", "triage")}]}"))
+        t3.testing.answer_when("t3_workflow", "\"questions\"", t3.testing.ok("{\"questions\":[{\"runId\":\"wf-1\",\"name\":\"approve\",\"request\":{},\"askedAt\":\"$NOW\",\"thread\":null},{\"runId\":\"wf-2\",\"name\":\"confirm\",\"request\":{},\"askedAt\":\"$NOW\",\"thread\":null}]}"))
+        t3.testing.answer_when("t3_workflow", "\"signal\"", t3.testing.ok("{\"delivery\":\"delivered\"}"))
+        t3.testing.answer("t3_workflow", t3.testing.ok("{\"run\":${a_run("wf-1", "deploy")},\"steps\":[]}"))
+        assert t3b(["workflow", "list"]).out.contains("wf-2\t[running]\ttriage\t$NOW\n")
+        let listed = json(t3b(["workflow", "list", "--workflow", "deploy", "--json"]).out)
+        assert at(listed, "runs.0.runId") == "wf-1" && at(listed, "runs.1") == "-"
+        let asked = json(t3b(["workflow", "questions", "--run", "wf-2", "--json"]).out)
+        assert at(asked, "questions.0.runId") == "wf-2" && at(asked, "questions.1") == "-"
+        // Without a key nothing starts.
+        let before = t3.testing.calls_of("t3_workflow").len()
+        assert t3b(["workflow", "start", "deploy"]).code == 2
+        assert t3b(["workflow", "signal", "wf-1", "approval", "--workflow", "deploy", "--channel", "release", "--value", "true"]).code == 1
+        assert t3b(["workflow", "signal", "wf-1", "approval"]).code == 2 && t3b(["workflow", "signal", "wf-1", "--value", "1"]).code == 1
+        assert t3.testing.calls_of("t3_workflow").len() == before
+        assert t3b(["workflow", "start", "deploy", "--key", "k1", "--input", "{\"env\":\"prod\"}"]).out == "wf-1\t[running]\tdeploy\n"
+        assert last("t3_workflow") == "{\"action\":\"start\",\"workflow\":\"deploy\",\"input\":{\"env\":\"prod\"},\"idempotencyKey\":\"k1\"}"
+        assert t3b(["workflow", "signal", "wf-1", "approval", "--value", "{\"ok\":true}"]).code == 0
+        assert last("t3_workflow") == "{\"action\":\"signal\",\"runId\":\"wf-1\",\"wait\":\"approval\",\"value\":{\"ok\":true}}"
+        assert t3b(["workflow", "signal", "--workflow", "deploy", "--channel", "release", "--value", "\"v1\""]).code == 0
+        assert last("t3_workflow") == "{\"action\":\"signal\",\"workflow\":\"deploy\",\"channel\":\"release\",\"value\":\"v1\"}"
+    }
+}
+
+// --- Forges -------------------------------------------------------------------------------------
+
+test "pull requests, checks and issues" {
+    provide { Desk } {
+        log_in()?
+        let pr = "\"host\":\"github.com\",\"repository\":\"o/r\",\"number\":7,\"url\":\"https://github.com/o/r/pull/7\""
+        t3.testing.answer("pull_request_list", t3.testing.ok("{\"pullRequests\":[{$pr,\"title\":\"Fix bug\",\"state\":\"open\",\"isDraft\":true,\"author\":\"alice\",\"headBranch\":\"fix\",\"baseBranch\":\"main\",\"reviewDecision\":\"approved\",\"checksState\":\"passing\",\"updatedAt\":\"$NOW\"}],\"truncated\":false,\"nextCursor\":null}"))
+        t3.testing.answer("pull_request_read", t3.testing.ok("{$pr,\"title\":\"Fix bug\",\"state\":\"open\",\"isDraft\":false,\"visibility\":\"public\",\"author\":\"alice\",\"headBranch\":\"fix\",\"baseBranch\":\"main\",\"headSha\":\"abc123\",\"mergeability\":\"mergeable\",\"behindBy\":0,\"autoMergeEnabled\":false,\"checks\":{\"total\":1,\"passed\":1,\"failed\":[],\"pending\":0,\"skipped\":0,\"failingNames\":[],\"pendingNames\":[]},\"unresolvedThreads\":0}"))
+        t3.testing.answer("pull_request_update", t3.testing.ok("{$pr}"))
+        t3.testing.answer("ci_logs", t3.testing.ok("{$pr,\"checks\":[{\"name\":\"pytest\",\"url\":null,\"log\":\"FAILED test_x\",\"truncated\":false,\"detail\":null}]}"))
+        t3.testing.answer("list_issues", t3.testing.ok("{\"issues\":[{\"projectId\":\"p1\",\"tracker\":\"github\",\"host\":\"github.com\",\"scope\":\"o/r\",\"key\":\"42\",\"url\":\"https://github.com/o/r/issues/42\",\"displayKey\":\"#42\",\"title\":\"Crash on start\",\"state\":{\"name\":\"open\",\"category\":\"open\"},\"author\":\"bob\",\"assignees\":[],\"labels\":[],\"updatedAt\":\"$NOW\",\"commentCount\":0}],\"nextCursors\":{},\"errors\":[]}"))
+        t3.testing.answer("comment_on_issue", t3.testing.ok("{\"projectId\":\"p1\",\"tracker\":\"github\",\"host\":\"github.com\",\"scope\":\"o/r\",\"key\":\"42\",\"url\":\"u\"}"))
+        assert t3b(["pr", "list"]).out == "#7\t[open (draft)]\tFix bug\thttps://github.com/o/r/pull/7\n"
+        assert t3b(["pr", "show", "7", "--include", "checks"]).out == "#7 Fix bug  [open]\nfix -> main  sha=abc123\nhttps://github.com/o/r/pull/7\n"
+        assert last("pull_request_read") == "{\"number\":7,\"include\":[\"checks\"]}"
+        assert t3b(["pr", "show", "--include", "bogus"]).err.contains("expected one of body, checks")
+        assert t3b(["pr", "update", "7", "--draft", "--add-label", "a", "--add-label", "b"]).out == "Updated #7\thttps://github.com/o/r/pull/7\n"
+        assert last("pull_request_update") == "{\"number\":7,\"ready\":false,\"addLabels\":[\"a\",\"b\"]}"
+        assert t3b(["ci", "logs", "--number", "7"]).out == "=== pytest ===\nFAILED test_x\n"
+        assert t3b(["issue", "list"]).out == "#42\t[open]\tCrash on start\thttps://github.com/o/r/issues/42\n"
+        assert t3b(["issue", "comment", "https://github.com/o/r/issues/42", "Seen"]).out == "Commented on 42\tu\n" && last("comment_on_issue") == "{\"url\":\"https://github.com/o/r/issues/42\",\"body\":\"Seen\"}"
+        assert t3b(["issue", "comment", "#42", "Seen"]).code == 0 && last("comment_on_issue") == "{\"key\":\"#42\",\"body\":\"Seen\"}"
+    }
+}
+
+// --- Any tool -----------------------------------------------------------------------------------
+
+test "any tool can be listed and called" {
+    provide { Desk } {
+        log_in()?
+        t3.testing.Control.set(t3.testing.World { listed: [
+            "{\"name\":\"t3_b\",\"description\":\"Writes things.\\nMore.\",\"inputSchema\":{\"type\":\"object\"}}",
+            "{\"name\":\"t3_a\",\"description\":\"Reads\",\"inputSchema\":{\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":true}}",
+        ] })
+        t3.testing.answer("custom_echo", t3.testing.text_only("{\"echo\":\"é\"}"))
+        assert t3b(["tools"]).out == "RO\tt3_a\tReads\nRW\tt3_b\tWrites things.\n"
+        assert t3b(["tools", "--read-only"]).out == "RO\tt3_a\tReads\n" && t3b(["tools", "--search", "WRITES"]).out == "RW\tt3_b\tWrites things.\n"
+        assert at(json(t3b(["tools", "--schema", "t3_a"]).out), "inputSchema.type") == "object" && t3b(["tools", "--schema", "x"]).code == 1
+        assert t3b(["call", "custom_echo", "{\"a\":1}", "-p", "flag=true", "-p", "name=bob", "-p", "a=2"]).out == "{\n  \"echo\": \"é\"\n}\n"
+        assert last("custom_echo") == "{\"flag\":true,\"name\":\"bob\",\"a\":2}"
+        std.sys.Stdio.Capture.feed_text("{\"fromStdin\":42}")
+        assert t3b(["call", "custom_echo", "-"]).code == 0 && last("custom_echo") == "{\"fromStdin\":42}"
+        assert t3b(["call", "custom_echo", "id=7"]).code == 0 && last("custom_echo") == "{\"id\":7}"
+        std.sys.write_text("/args.json", "{\"file\":true}")?
+        assert t3b(["call", "custom_echo", "@/args.json"]).code == 0 && last("custom_echo") == "{\"file\":true}"
+        assert t3b(["call", "custom_echo", "@/none.json"]).code == 1 && t3b(["call", "custom_echo", "x"]).code == 1 && t3b(["call", "custom_echo"]).code == 0
+    }
+}
+
+// --- Native RPC ---------------------------------------------------------------------------------
+
+test "native commands need a native sign-in" {
+    provide { Desk } {
+        log_in()?
+        let r = t3b(["watch", "t1"])
+        assert r.code == 1 && r.err == "error: No native sign-in saved.\nhint: Run `t3b login-native <url> <pairing-token>` first.\n"
+    }
+}
+
+test "links to other machines" {
+    provide { Desk } {
+        log_in_native()?
+        t3.testing.script("peerLinks.list", t3.testing.success("{\"links\":[${LINK.replace("{\"env", "{\"status\":\"reachable\",\"env")}]}"))
+        t3.testing.script("peerLinks.link", t3.testing.success(LINK))
+        assert t3b(["links"]).out == "env-vps\tVPS\treachable\tauto\thttps://vps.example\n"
+        assert at(json(t3b(["links", "--json"]).out), "0.urls.0") == "https://vps.example"
+        assert t3b(["link", "https://vps.example", "CODE", "--access", "auto"]).out == "Linked VPS (env-vps), auto.\n"
+        let all = t3.testing.requests()
+        assert all[all.len() - 1] == "peerLinks.link {\"url\":\"https://vps.example\",\"pairingCode\":\"CODE\",\"access\":\"auto\"}"
+    }
+    provide { Desk } {
+        log_in_native()?
+        // Without `access:read` only the names can be read.
+        t3.testing.script("peerLinks.list", t3.testing.failure("{\"_tag\":\"EnvironmentAuthorizationError\",\"message\":\"needs access:read\"}"))
+        t3.testing.script("peerLinks.names", t3.testing.success("{\"links\":[{\"environmentId\":\"env-vps\",\"label\":\"VPS\"}]}"))
+        assert t3b(["links"]).out == "env-vps\tVPS\n"
+    }
+    for c in [("{\"removed\":true,\"endedThere\":true}", "Unlinked env-x.\n", false), ("{\"removed\":false}", "No link to env-x.\n", false), ("{\"removed\":true,\"endedThere\":false}", "Unlinked env-x.\n", true)] {
+        provide { Desk } {
+            log_in_native()?
+            t3.testing.script("peerLinks.unlink", t3.testing.success(c.0))
+            let r = t3b(["unlink", "env-x"])
+            assert r.code == 0 && r.out == c.1 && r.err.contains("did not end the link's session") == c.2
+        }
+    }
+}
+
+const OPTIONS: str = "{\"options\":[{\"environmentId\":\"env-vps\",\"label\":\"VPS\",\"projectId\":\"p9\",\"reason\":null},{\"environmentId\":\"env-mac\",\"label\":\"Laptop\",\"projectId\":null,\"reason\":\"offline\"},{\"environmentId\":\"env-box\",\"label\":\"Box\",\"projectId\":null,\"reason\":null,\"projectSelectionRequired\":true,\"projectChoices\":[{\"id\":\"p3\",\"title\":\"app\",\"workspaceRoot\":\"/srv/app\"}]}]}"
+
+priv fn a_move(state: str, more: str = "") -> str { "{\"state\":\"$state\",\"handoffId\":\"h1\",\"environmentId\":\"env-vps\",\"label\":\"VPS\"$more}" }
+
+priv fn a_shell(handoff: str) -> str { "{\"id\":\"t1\",\"projectId\":\"p1\",\"title\":\"Fix\",\"handoff\":$handoff}" }
+
+/// The stream's chunk with the thread and this handoff.
+priv fn update(handoff: str) -> str { t3.testing.chunk("[{\"kind\":\"thread.updated\",\"sequence\":2,\"location\":\"active\",\"thread\":${a_shell(handoff)}}]") }
+
+const REMOVED: str = "{\"_tag\":\"Chunk\",\"requestId\":\"#\",\"values\":[{\"kind\":\"thread.removed\",\"sequence\":3,\"location\":\"active\",\"threadId\":\"t1\"}]}"
+
+priv fn moving(shell: Vec<str>) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Clock, t3.testing.Control } fails { t3.credentials.StoreError } {
+    log_in_native()?
+    t3.testing.script("threadHandoff.options", t3.testing.success(OPTIONS))
+    t3.testing.script("threadHandoff.start", t3.testing.success(a_move("pending")))
+    t3.testing.script("orchestration.subscribeShell", shell)
+}
+
+test "where a thread can move" {
+    provide { Desk } {
+        moving([])?
+        assert t3b(["move", "t1"]).out == "env-vps\tVPS\nenv-mac\tLaptop\tunavailable: offline\nenv-box\tBox\tneeds --project: p3 (/srv/app)\n"
+        assert at(json(t3b(["move", "t1", "--json"]).out), "2.environmentId") == "env-box"
+        assert t3b(["move", "t1", "Laptop"]).err == "error: Laptop cannot take the thread: offline\n"
+        assert t3b(["move", "t1", "nowhere"]).err.starts_with("error: no machine 'nowhere' for this thread; choices: VPS (env-vps), ")
+        assert t3b(["move", "t1", "env-box"]).err.starts_with("error: Box needs a project\nhint: pass --project: env-box")
+        for r in t3.testing.requests() { assert r.starts_with("threadHandoff.options") }
+        let j = json(t3b(["move", "t1", "env-box", "--project", "p3", "--json"]).out)
+        assert at(j, "state") == "pending" && at(j, "outcome") == "started"
+        let all = t3.testing.requests()
+        assert all[all.len() - 1] == "threadHandoff.start {\"threadId\":\"t1\",\"environmentId\":\"env-box\",\"projectId\":\"p3\"}"
+    }
+    provide { Desk } {
+        log_in_native()?
+        t3.testing.script("threadHandoff.options", t3.testing.success("{\"options\":[{\"environmentId\":\"env-1\",\"label\":\"MacBook\",\"projectId\":\"p1\"},{\"environmentId\":\"env-2\",\"label\":\"macbook\",\"projectId\":\"p1\"}]}"))
+        t3.testing.script("threadHandoff.start", t3.testing.success(a_move("pending")))
+        assert t3b(["move", "t1", "MacBook"]).err.ends_with("names several machines; pass one environment id: env-1, env-2\n")
+        assert t3b(["move", "t1", "env-2"]).out == "Move to VPS pending (handoff h1).\n"
+    }
+}
+
+test "following a move until the thread is gone" {
+    let snapshot = t3.testing.chunk("[{\"kind\":\"snapshot\",\"snapshot\":{\"threads\":[${a_shell(a_move("pending"))}]}}]")
+    let cases: Vec<Vec<str>> = [["--wait"], ["--wait", "--json"]]
+    for more in cases {
+        provide { Desk } {
+            moving([snapshot.clone(), update(a_move("departing")), update(a_move("departed", ",\"threadId\":\"t7\""))])?
+            let line: Vec<str> = ["move", "t1", "vps"]
+            for m in more { line.push(m.clone()) }
+            let r = t3b(line)
+            assert r.code == 0
+            if more.len() == 1 { assert r.out == "Moved to VPS: thread t7.\n" && r.err == "[departing] VPS\n[departed] VPS\n" }
+            else { assert at(json(r.out), "threadId") == "t7" && at(json(r.out), "outcome") == "done" && at(json(r.out), "lastError") == "-" && r.err == "" }
+        }
+    }
+}
+
+test "a move that goes away" {
+    for c in [(update("null"), "Move to VPS cancelled.\n"), (REMOVED.clone(), "Move to VPS removed.\n")] {
+        // These come before the server's answer, which makes no difference.
+        provide { Desk } {
+            moving([update(a_move("pending")), c.0.clone()])?
+            let r = t3b(["move", "t1", "env-vps", "--wait"])
+            assert r.code == 1 && r.out == c.1
+        }
+    }
+    provide { Desk } {
+        moving([REMOVED.clone()])?
+        assert t3b(["move", "t1", "env-vps", "--wait"]).out == "Move to VPS removed.\n"
+    }
+    provide { Desk } {
+        moving([update(a_move("failed", ",\"lastError\":\"offline\""))])?
+        let r = t3b(["move", "t1", "env-vps", "--wait"])
+        assert r.code == 1 && r.out == "Move to VPS failed: offline\n"
+    }
+}
+
+test "a move that takes too long" {
+    provide { Desk } {
+        // An older one does not count.
+        moving([update(a_move("failed").replace("h1", "h0"))])?
+        let r = t3b(["move", "t1", "env-vps", "--wait", "--timeout", "0.2"])
+        assert r.code == 3 && r.out == "Move to VPS pending (handoff h1).\n" && r.err == "The move continues on the server.\n"
+    }
+    // The server answers only after the move.
+    provide { Desk } {
+        log_in_native()?
+        t3.testing.script("threadHandoff.options", t3.testing.success(OPTIONS))
+        t3.testing.script("orchestration.subscribeShell", [update(a_move("departing"))])
+        let r = t3b(["move", "t1", "env-vps", "--wait", "--timeout", "0.15"])
+        assert r.code == 3 && r.err == "[departing] VPS\nMove to VPS timed out.\nThe move continues on the server.\n"
+        assert t3b(["move", "t1", "env-vps", "--timeout", "0.1"]).code == 3
+        let j = json(t3b(["move", "t1", "env-vps", "--timeout", "0.1", "--json"]).out)
+        assert at(j, "outcome") == "timeout" && at(j, "environmentId") == "env-vps"
+    }
+}
+
+const END: str = "{\"_tag\":\"Exit\",\"requestId\":\"#\",\"exit\":{\"_tag\":\"Success\"}}"
+
+priv fn a_text(text: str, streaming: bool) -> str {
+    t3.testing.chunk("[{\"kind\":\"event\",\"sequence\":1,\"event\":{\"type\":\"turn-item.updated\",\"payload\":{\"id\":\"turn-item:a\",\"threadId\":\"t1\",\"runId\":\"r1\",\"type\":\"assistant_message\",\"status\":\"running\",\"text\":\"$text\",\"streaming\":$streaming}}}]")
+}
+
+test "watching prints each text once, on a line of its own" {
+    provide { Desk } {
+        log_in_native()?
+        let run = t3.testing.chunk("[{\"kind\":\"event\",\"sequence\":2,\"event\":{\"type\":\"run.updated\",\"payload\":{\"id\":\"r1\",\"threadId\":\"t1\",\"status\":\"completed\"}}}]")
+        t3.testing.script("orchestration.subscribeThread", [a_text("", true), a_text("Hel", true), a_text("Hello", true), a_text("Hello", false), run, END.clone()])
+        let r = t3b(["watch", "t1", "--after", "4"])
+        assert r.code == 0 && r.out == "[assistant] Hello\n[run r1] completed\n"
+        assert t3.testing.requests()[0] == "orchestration.subscribeThread {\"threadId\":\"t1\",\"afterSequence\":4}"
+        let lines = t3b(["watch", "t1", "--json"]).out
+        assert line_count(lines) == 5 && lines.starts_with("{\"kind\":\"event\"")
+    }
+}
+
+test "watching starts with the approvals that wait" {
+    provide { Desk } {
+        log_in_native()?
+        let item = "\"threadId\":\"t1\",\"type\":\"approval_request\",\"status\":\"waiting\",\"requestKind\":\"command\""
+        t3.testing.script("orchestration.subscribeThread", [t3.testing.chunk("[{\"kind\":\"snapshot\",\"snapshotSequence\":4,\"projection\":{\"runtimeRequests\":[{\"id\":\"req-old\",\"kind\":\"command\",\"status\":\"resolved\"},{\"id\":\"req-42\",\"kind\":\"command\",\"status\":\"pending\"},{\"id\":\"req-tool\",\"kind\":\"dynamic_tool_call\",\"status\":\"pending\"},{\"id\":\"req-new\",\"kind\":\"file\",\"status\":\"pending\"}],\"turnItems\":[{\"id\":\"i1\",$item,\"requestId\":\"req-old\",\"prompt\":\"old\"},{\"id\":\"i2\",$item,\"requestId\":\"req-42\",\"prompt\":\"git push\"}]}}]"), END.clone()])
+        assert t3b(["watch", "t1"]).out == "[snapshot seq=4]\n[approval waiting] id=req-42 kind=command git push\n[approval waiting] id=req-new kind=file \n"
+    }
+}
+
+test "approving" {
+    provide { Desk } {
+        log_in_native()?
+        t3.testing.script("orchestration.dispatchCommand", t3.testing.success("{\"sequence\":9}"))
+        assert t3b(["approve", "t1", "req-1", "accept-session", "--feedback", "ok"]).out == "Sent acceptForSession for req-1 (seq 9).\n"
+        assert t3.testing.requests()[0].ends_with("\"requestId\":\"req-1\",\"decision\":\"acceptForSession\",\"feedback\":\"ok\"}")
+        assert at(json(t3b(["approve", "t1", "req-1", "--json"]).out), "decision") == "accept"
+    }
+}
+
+/// Someone presses Ctrl-C as soon as a command waits for that.
+layer Impatient: std.sys.Signals needs { std.sys.Signals, std.sys.Signals.TestControl } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } {
+        let w = std.sys.Signals.open(signals)?
+        std.sys.Signals.Test.inject(.Int)
+        w
+    }
+    fn poll_fd(w: view std.sys.SignalWatcher) -> Option<std.os.BorrowedFd> { std.sys.Signals.poll_fd(w) }
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.try_recv(w)? }
+    fn wait(w: std.sys.SignalWatcher, timeout_ns: Option<u64>) -> Option<std.sys.Signal> fails { std.sys.IoError } { std.sys.Signals.wait(w, timeout_ns)? }
+    fn close(move w: std.sys.SignalWatcher) fails { std.sys.IoError } { std.sys.Signals.close(move w)? }
+}
+
+test "Ctrl-C ends a watch well, but not a move" {
+    provide { Desk } {
+        moving([])?
+        t3.testing.script("orchestration.subscribeThread", [])
+        provide { Impatient } {
+            assert t3b(["watch", "t1"]).code == 0
+            let r = t3b(["move", "t1", "env-vps", "--wait"])
+            assert r.code == 130 && r.err == "Interrupted; the move continues on the server.\n"
+        }
+    }
+}

@@ -1,0 +1,358 @@
+/// The commands for pull requests, their checks, and issues.
+namespace t3.cli
+
+impl Word for t3.PullRequestListInputState {
+    fn of(text: str) -> t3.PullRequestListInputState { t3.PullRequestListInputState.of(text) }
+    fn all() -> Vec<str> { ["all", "open", "closed", "merged"] }
+}
+impl Word for t3.PullRequestListInputInvolvement {
+    fn of(text: str) -> t3.PullRequestListInputInvolvement { t3.PullRequestListInputInvolvement.of(text) }
+    fn all() -> Vec<str> { ["all", "reviewing", "authored"] }
+}
+impl Word for t3.PullRequestReadInputIncludeItem {
+    fn of(text: str) -> t3.PullRequestReadInputIncludeItem { t3.PullRequestReadInputIncludeItem.of(text) }
+    fn all() -> Vec<str> { ["body", "checks", "threads", "comments", "diff", "artifacts"] }
+}
+impl Word for t3.PullRequestUpdateInputState {
+    fn of(text: str) -> t3.PullRequestUpdateInputState { t3.PullRequestUpdateInputState.of(text) }
+    fn all() -> Vec<str> { ["open", "closed"] }
+}
+impl Word for t3.PullRequestReviewInputVerdict {
+    fn of(text: str) -> t3.PullRequestReviewInputVerdict { t3.PullRequestReviewInputVerdict.of(text) }
+    fn all() -> Vec<str> { ["comment", "approve", "request-changes"] }
+}
+impl Word for t3.PullRequestMergeInputMethod {
+    fn of(text: str) -> t3.PullRequestMergeInputMethod { t3.PullRequestMergeInputMethod.of(text) }
+    fn all() -> Vec<str> { ["merge", "squash", "rebase", "fast-forward"] }
+}
+impl Word for t3.WatchPullRequestInputUntil {
+    fn of(text: str) -> t3.WatchPullRequestInputUntil { t3.WatchPullRequestInputUntil.of(text) }
+    fn all() -> Vec<str> { ["checks", "merged"] }
+}
+impl Word for t3.ListIssuesInputState {
+    fn of(text: str) -> t3.ListIssuesInputState { t3.ListIssuesInputState.of(text) }
+    fn all() -> Vec<str> { ["all", "open", "closed"] }
+}
+impl Word for t3.CommentOnIssueInputAudience {
+    fn of(text: str) -> t3.CommentOnIssueInputAudience { t3.CommentOnIssueInputAudience.of(text) }
+    fn all() -> Vec<str> { ["internal", "public"] }
+}
+
+@derive(cli.Command)
+pub enum PrVerb {
+    /// Lists pull requests.
+    List(PrList),
+    /// Shows a pull request.
+    Show(PrShow),
+    /// Creates a pull request.
+    Create(PrCreate),
+    /// Changes title, body, state, labels or reviewers.
+    Update(PrUpdate),
+    /// Submits a review.
+    Review(PrReview),
+    /// Comments, or replies to or resolves a review thread.
+    Respond(PrRespond),
+    /// Merges a pull request.
+    Merge(PrMerge),
+    /// Has a thread told about checks and merges of a pull request.
+    Watch(PrWatch),
+    /// Ends that.
+    Unwatch(PrUnwatch),
+}
+
+@derive(cli.Command)
+priv struct PrList {
+    @cli.Command(help: "Only those in this state") state: Option<Pick<t3.PullRequestListInputState>>,
+    @cli.Command(help: "Only those you have to do with in this way") involvement: Option<Pick<t3.PullRequestListInputInvolvement>>,
+    @cli.Command(value_name: "TEXT", help: "Search") query: Option<str>,
+    @cli.Command(help: "How many at most (1-100)") limit: Option<i64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrShow {
+    @cli.Command(positional: true, help: "Its number (default: that of the current branch)") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(help: "More of it (repeatable)") include: Vec<Pick<t3.PullRequestReadInputIncludeItem>>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrCreate {
+    @cli.Command(positional: true, help: "Title") title: str,
+    @cli.Command(positional: true, help: "Body; `-` reads stdin") body: str,
+    @cli.Command(value_name: "BRANCH", help: "Head branch") head: Option<str>,
+    @cli.Command(value_name: "BRANCH", help: "Base branch") base: Option<str>,
+    @cli.Command(help: "Open it as a draft") draft: bool,
+    @cli.Command(help: "Label (repeatable)") label: Vec<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrUpdate {
+    @cli.Command(positional: true, help: "Its number") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(help: "New title") title: Option<str>,
+    @cli.Command(help: "New body; `-` reads stdin") body: Option<str>,
+    @cli.Command(help: "Open or close it") state: Option<Pick<t3.PullRequestUpdateInputState>>,
+    @cli.Command(negate: "--draft", help: "Mark it ready for review, or a draft") ready: Option<bool>,
+    @cli.Command(value_name: "LABEL", help: "Label to add (repeatable)") add_label: Vec<str>,
+    @cli.Command(value_name: "LABEL", help: "Label to remove (repeatable)") remove_label: Vec<str>,
+    @cli.Command(help: "Reviewer to ask (repeatable)") reviewer: Vec<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrReview {
+    @cli.Command(positional: true, help: "The verdict") verdict: Pick<t3.PullRequestReviewInputVerdict>,
+    @cli.Command(help: "Its number") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(help: "Summary; `-` reads stdin") body: Option<str>,
+    @cli.Command(help: "The head commit it is about") sha: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrRespond {
+    @cli.Command(help: "Its number") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(value_name: "ID", help: "Review thread to reply to or resolve") thread: Option<str>,
+    @cli.Command(help: "The text; `-` reads stdin") body: Option<str>,
+    @cli.Command(negate: "--reopen", help: "Resolve the review thread, or reopen it") resolve: Option<bool>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrMerge {
+    @cli.Command(positional: true, help: "The head commit you expect (from `t3b pr show`)") sha: str,
+    @cli.Command(help: "Its number") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(help: "How to merge") method: Option<Pick<t3.PullRequestMergeInputMethod>>,
+    @cli.Command(help: "Merge as soon as the checks pass") auto: bool,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrWatch {
+    @cli.Command(help: "Its URL") url: Option<str>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(help: "Its number") number: Option<i64>,
+    @cli.Command(value_name: "ID", help: "Thread to tell") thread: Option<str>,
+    @cli.Command(help: "How long") until: Option<Pick<t3.WatchPullRequestInputUntil>>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct PrUnwatch {
+    @cli.Command(help: "Its URL") url: Option<str>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(help: "Its number") number: Option<i64>,
+    @cli.Command(value_name: "ID", help: "Thread that watches it") thread: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+pub enum CiVerb {
+    /// Prints the end of the failing checks' logs.
+    Logs(CiLogs),
+    /// Runs the failing checks again, or a named one.
+    Rerun(CiRerun),
+}
+
+@derive(cli.Command)
+priv struct CiLogs {
+    @cli.Command(help: "Number of the pull request") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only this check") check: Option<str>,
+    @cli.Command(value_name: "LINES", help: "How many lines (1-2000)") tail: Option<i64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct CiRerun {
+    @cli.Command(help: "Number of the pull request") number: Option<i64>,
+    @cli.Command(value_name: "OWNER/REPO", help: "Repository") repo: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only this check") check: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+pub enum IssueVerb {
+    /// Lists issues.
+    List(IssueList),
+    /// Shows an issue.
+    Show(IssueShow),
+    /// Creates an issue.
+    Create(IssueCreate),
+    /// Comments on an issue.
+    Comment(IssueComment),
+    /// Changes the state of an issue.
+    State(IssueState),
+}
+
+@derive(cli.Command)
+priv struct IssueList {
+    @cli.Command(help: "Project ID or folder") project: Option<str>,
+    @cli.Command(help: "Only those in this state") state: Option<Pick<t3.ListIssuesInputState>>,
+    @cli.Command(value_name: "TEXT", help: "Search") query: Option<str>,
+    @cli.Command(help: "How many at most (1-100)") limit: Option<i64>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct IssueShow {
+    @cli.Command(positional: true, help: "Key (such as PROJ-12 or #42) or URL") issue: str,
+    @cli.Command(help: "Project ID or folder") project: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct IssueCreate {
+    @cli.Command(positional: true, help: "Title") title: str,
+    @cli.Command(help: "Body; `-` reads stdin") body: Option<str>,
+    @cli.Command(help: "Project ID or folder") project: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Scope, team or repository of the tracker") scope: Option<str>,
+    @cli.Command(help: "Label (repeatable)") label: Vec<str>,
+    @cli.Command(value_name: "NAME", help: "Who takes it on (repeatable)") assignee: Vec<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct IssueComment {
+    @cli.Command(positional: true, help: "Key or URL") issue: str,
+    @cli.Command(positional: true, help: "The text; `-` reads stdin") body: str,
+    @cli.Command(help: "Project ID or folder") project: Option<str>,
+    @cli.Command(help: "Who can see it, where the tracker has internal notes") audience: Option<Pick<t3.CommentOnIssueInputAudience>>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+@derive(cli.Command)
+priv struct IssueState {
+    @cli.Command(positional: true, help: "Key or URL") issue: str,
+    @cli.Command(positional: true, help: "Name of the new state (such as closed or Done)") state: str,
+    @cli.Command(help: "Project ID or folder") project: Option<str>,
+    @cli.Command(help: "Print JSON instead of text") json: bool,
+}
+
+priv fn draft(is: bool) -> str { if is { " (draft)" } else { "" } }
+
+pub fn PrVerb.obey(v: PrVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    match v {
+        .List(a) => {
+            within("--limit", a.limit, 1, 100)?
+            let r = c.call(t3.pull_request_list(t3.PullRequestListInput { state: picked(a.state), involvement: picked(a.involvement), query: a.query.clone(), limit: a.limit }))?
+            if a.json { say_json(r)?; return OK }
+            if r.pull_requests.len() == 0 { say("No pull requests.")? }
+            for p in r.pull_requests { say("#${p.number}\t[${p.state.as_str()}${draft(p.is_draft)}]\t${p.title}\t${p.url}")? }
+        }
+        .Show(a) => {
+            let include: Vec<t3.PullRequestReadInputIncludeItem> = [i.value.clone() for i in a.include]
+            let p = c.call(t3.pull_request_read(t3.PullRequestReadInput { number: a.number, repository: a.repo.clone(), include: if include.len() > 0 { .Some(include) } else { .None } }))?
+            if a.json { say_json(p)?; return OK }
+            say("#${p.number} ${p.title}  [${p.state.as_str()}${draft(p.is_draft)}]")?
+            say("${p.head_branch} -> ${p.base_branch}  sha=${p.head_sha ?? "None"}")?
+            say(p.url)?
+            if p.body is .Some(b) && b != "" { say("\n$b")? }
+        }
+        .Create(a) => {
+            let r = c.call(t3.pull_request_create(t3.PullRequestCreateInput { title: a.title.clone(), body: message(a.body)?, head: a.head.clone(), base: a.base.clone(), draft: on(a.draft), labels: some_of(a.label) }))?
+            if a.json { say_json(r)? } else { say("#${r.number}\t${r.url}")? }
+        }
+        .Update(a) => {
+            let r = c.call(t3.pull_request_update(t3.PullRequestUpdateInput {
+                number: a.number, repository: a.repo.clone(), title: a.title.clone(), body: message_opt(a.body)?, state: picked(a.state), ready: a.ready,
+                add_labels: some_of(a.add_label), remove_labels: some_of(a.remove_label), request_reviewers: some_of(a.reviewer),
+            }))?
+            if a.json { say_json(r)? } else { say("Updated #${r.number}\t${r.url}")? }
+        }
+        .Review(a) => {
+            let r = c.call(t3.pull_request_review(t3.PullRequestReviewInput { verdict: a.verdict.value.clone(), number: a.number, repository: a.repo.clone(), body: message_opt(a.body)?, expected_head_sha: a.sha.clone() }))?
+            if a.json { say_json(r)? } else { say("Reviewed #${r.number} (${a.verdict.value.as_str()})\t${r.url}")? }
+        }
+        .Respond(a) => {
+            let r = c.call(t3.pull_request_respond(t3.PullRequestRespondInput { number: a.number, repository: a.repo.clone(), review_thread_id: a.thread.clone(), body: message_opt(a.body)?, resolved: a.resolve }))?
+            if a.json { say_json(r)? } else { say("#${r.number}\t${r.url}")? }
+        }
+        .Merge(a) => {
+            let r = c.call(t3.pull_request_merge(t3.PullRequestMergeInput { expected_head_sha: a.sha.clone(), number: a.number, repository: a.repo.clone(), method: picked(a.method), auto: on(a.auto) }))?
+            if a.json { say_json(r)? } else { say("#${r.number}\t[${if r.state is .Some(s) { s.as_str() } else { "None" }}]\t${r.url}")? }
+        }
+        .Watch(a) => {
+            let r = c.call(t3.watch_pull_request(t3.WatchPullRequestInput { url: a.url.clone(), repository: a.repo.clone(), number: a.number, thread_id: a.thread.clone(), until: picked(a.until) }))?
+            if a.json { say_json(r)? } else { say("Watching #${r.number} (${if r.state is .Some(s) { s.as_str() } else { "None" }})\t${r.url}")? }
+        }
+        .Unwatch(a) => {
+            let r = c.call(t3.unwatch_pull_request(t3.UnwatchPullRequestInput { url: a.url.clone(), repository: a.repo.clone(), number: a.number, thread_id: a.thread.clone() }))?
+            if a.json { say_json(r)? } else { say("Unwatched #${r.number}\t${r.url}")? }
+        }
+    }
+    OK
+}
+
+pub fn CiVerb.obey(v: CiVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio } fails { t3.Error, Stop } {
+    match v {
+        .Logs(a) => {
+            within("--tail", a.tail, 1, 2000)?
+            let r = c.call(t3.ci_logs(t3.CiLogsInput { number: a.number, repository: a.repo.clone(), check: a.check.clone(), tail_lines: a.tail }))?
+            if a.json { say_json(r)?; return OK }
+            for x in r.checks {
+                say("=== ${x.name} ===")?
+                if x.log is .Some(l) && l != "" { say(l)? } else if x.detail is .Some(d) && d != "" { say(d)? }
+            }
+        }
+        .Rerun(a) => {
+            let r = c.call(t3.ci_rerun(t3.CiRerunInput { number: a.number, repository: a.repo.clone(), check: a.check.clone() }))?
+            if a.json { say_json(r)?; return OK }
+            for x in r.checks { say("${x.name}\t${if x.rerun { "rerun" } else { "skipped" }}${if x.detail is .Some(d) && d != "" { " ($d)" } else { "" }}")? }
+        }
+    }
+    OK
+}
+
+/// The two ways to name an issue: its URL, or else its key.
+priv fn issue_ref(text: str) -> (Option<str>, Option<str>) {
+    if text.starts_with("http://") || text.starts_with("https://") { (.Some(text.clone()), .None) } else { (.None, .Some(text.clone())) }
+}
+
+pub fn IssueVerb.obey(v: IssueVerb, mut c: t3.Client) -> u8 needs { http.Client, std.sys.Stdio, std.sys.Fs } fails { t3.Error, Stop } {
+    match v {
+        .List(a) => {
+            within("--limit", a.limit, 1, 100)?
+            let id = project_opt(mut c, a.project)?
+            let r = c.call(t3.list_issues(t3.ListIssuesInput { project_id: id, state: picked(a.state), query: a.query.clone(), limit: a.limit }))?
+            if a.json { say_json(r)?; return OK }
+            if r.issues.len() == 0 { say("No issues.")? }
+            for i in r.issues { say("${i.display_key}\t[${i.state.name}]\t${i.title}\t${i.url}")? }
+        }
+        .Show(a) => {
+            let id = project_opt(mut c, a.project)?
+            let (url, key) = issue_ref(a.issue)
+            let i = c.call(t3.read_issue(t3.ReadIssueInput { url, key, project_id: id }))?
+            if a.json { say_json(i)?; return OK }
+            say("${i.display_key} ${i.title}  [${i.state.name}]")?
+            say(i.url)?
+            if i.body != "" { say("\n${i.body}")? }
+        }
+        .Create(a) => {
+            let body = message_opt(a.body)?
+            let id = project_opt(mut c, a.project)?
+            let i = c.call(t3.create_issue(t3.CreateIssueInput { title: a.title.clone(), project_id: id, r#scope: a.scope.clone(), body, labels: some_of(a.label), assignees: some_of(a.assignee) }))?
+            if a.json { say_json(i)? } else { say("${i.display_key}\t${i.url}")? }
+        }
+        .Comment(a) => {
+            let body = message(a.body)?
+            let id = project_opt(mut c, a.project)?
+            let (url, key) = issue_ref(a.issue)
+            let r = c.call(t3.comment_on_issue(t3.CommentOnIssueInput { url, key, body, project_id: id, audience: picked(a.audience) }))?
+            if a.json { say_json(r)? } else { say("Commented on ${r.key}\t${r.url ?? "None"}")? }
+        }
+        .State(a) => {
+            if a.state.trim() == "" { fail stop("state must not be empty") }
+            let id = project_opt(mut c, a.project)?
+            let (url, key) = issue_ref(a.issue)
+            let r = c.call(t3.set_issue_state(t3.SetIssueStateInput { url, key, state: a.state.clone(), project_id: id }))?
+            if a.json { say_json(r)? } else { say("${r.key} -> ${a.state}\t${r.url ?? "None"}")? }
+        }
+    }
+    OK
+}
