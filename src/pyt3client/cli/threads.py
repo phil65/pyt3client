@@ -747,8 +747,7 @@ def register(app: typer.Typer) -> None:
                 read = await t3.call(
                     THREAD_READ, ThreadReadInput(thread_id=thread, limit=1, run_limit=1)
                 )
-                count = read.thread.pending_request_count
-                if count > 0:
+                if count := read.thread.pending_request_count:
                     typer.echo(
                         f"No pending questions (but {count} pending request(s), likely approval(s);"
                         f" run `pyt3 watch {thread}` to get the id for `pyt3 approve`)."

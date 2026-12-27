@@ -97,6 +97,34 @@ def test_model_selection_fields_share_one_class(model: type[BaseModel], field: s
     assert model.model_fields[field].annotation == tools.ModelSelection | None
 
 
+def test_thread_read_short_form() -> None:
+    """A thread's own agent gets later pages with little more than ids (0.1.19-nightly)."""
+    read = tools.ThreadReadOutput.model_validate({
+        "thread": {"threadId": "t1", "title": "x"},
+        "recentRuns": [],
+        "items": [
+            {
+                "position": 0,
+                "itemId": "i0",
+                "runId": None,
+                "type": "assistant_message",
+                "updatedAt": "2026-12-27T00:00:00.000Z",
+            }
+        ],
+        "nextPosition": None,
+        "hasMore": False,
+    })
+    assert read.thread.status is None
+    assert read.items[0].status is None
+
+
+def test_nested_optional_keeps_its_description() -> None:
+    """`readOnly` is advertised as an optional around an optional that has the description."""
+    description = tools.ThreadReadOutputThread.model_fields["read_only"].description
+    assert description is not None
+    assert "t3_thread_send refuses it" in description
+
+
 def test_scheduled_task_list_without_prompt() -> None:
     """Since 0.1.16-nightly.6030 task lists omit `prompt` unless one task is asked for."""
     listed = tools.ListScheduledTasksOutput.model_validate({

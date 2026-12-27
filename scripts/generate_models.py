@@ -169,12 +169,26 @@ FORWARD_COMPATIBLE_STRINGS: dict[str, str] = {
 }
 
 
+def _lift_description(node: dict[str, Any]) -> dict[str, Any]:
+    """Move the description of a nested `anyOf` up to the field, where the models keep it.
+
+    `Schema.optional` around an already optional field (`OrchestratorMcpThreadReadPage` in
+    orchestratorMcp.ts) is advertised as `anyOf: [{anyOf: [X, null], description}, null]`.
+    """
+    match node:
+        case {"anyOf": [{"anyOf": inner, "description": description}, {"type": "null"}]}:
+            return {"description": description, **node, "anyOf": inner}
+        case _:
+            return node
+
+
 def patch_schema(node: Any) -> Any:
-    """Restore precise upstream types where the advertised schema is `{}`."""
+    """Restore precise upstream types where the advertised schema is loosened."""
     if isinstance(node, list):
         return [patch_schema(item) for item in node]
     if not isinstance(node, dict):
         return node
+    node = _lift_description(node)
     properties = node.get("properties")
     if isinstance(properties, dict) and set(properties) in _MODEL_SELECTION_KEYS:
         return {"$ref": "#/$defs/ModelSelection"}

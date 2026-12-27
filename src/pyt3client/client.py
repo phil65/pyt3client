@@ -327,7 +327,7 @@ class T3Client:
             if environment_id is not None:
                 read_params.environment_id = environment_id
             read = await call_resilient(THREAD_READ, read_params, call_timeout=None)
-            return read.thread.pending_request_count > 0
+            return bool(read.thread.pending_request_count)
 
         waiting_for_output = False
         while True:

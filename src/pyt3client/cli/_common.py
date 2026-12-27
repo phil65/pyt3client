@@ -53,7 +53,7 @@ class _ThreadItem(Protocol):
     type: str
     text: str | None
     title: str | None
-    text_truncated: bool
+    text_truncated: bool | None
 
 
 EXIT_OK = 0

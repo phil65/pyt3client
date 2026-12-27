@@ -1,7 +1,7 @@
 {
  "serverInfo": {
   "name": "T3 Code",
-  "version": "0.1.18-nightly.20261225.6774"
+  "version": "0.1.19-nightly.20261227.6859"
  },
  "tools": [
   {
@@ -1968,7 +1968,7 @@
   {
    "name": "pull_request_create",
    "title": "Create pull request",
-   "description": "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
+   "description": "Push this thread's branch, or `head`, then open and link its PR or return its open PR. First check `head` out in a worktree.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -9484,7 +9484,7 @@
   },
   {
    "name": "t3_queue",
-   "description": "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer active `targetRunId` with it now. Writes fail after it leaves the queue.",
+   "description": "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer with it now. Writes fail after it leaves the queue.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -11457,7 +11457,14 @@
         "type": "string"
        },
        "projectId": {
-        "type": "string"
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "title": {
         "type": "string"
@@ -11473,43 +11480,107 @@
         ]
        },
        "createdBy": {
-        "type": "string",
-        "enum": [
-         "user",
-         "agent",
-         "system"
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "user",
+           "agent",
+           "system"
+          ]
+         },
+         {
+          "type": "null"
+         }
         ]
        },
        "creationSource": {
-        "type": "string",
-        "enum": [
-         "web",
-         "mobile",
-         "mcp",
-         "provider",
-         "server"
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "web",
+           "mobile",
+           "mcp",
+           "provider",
+           "server"
+          ]
+         },
+         {
+          "type": "null"
+         }
         ]
        },
        "status": {
-        "type": "string",
-        "enum": [
-         "idle",
-         "preparing",
-         "queued",
-         "starting",
-         "running",
-         "waiting",
-         "completed",
-         "interrupted",
-         "failed",
-         "cancelled",
-         "rolled_back"
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "idle",
+           "preparing",
+           "queued",
+           "starting",
+           "running",
+           "waiting",
+           "completed",
+           "interrupted",
+           "failed",
+           "cancelled",
+           "rolled_back"
+          ]
+         },
+         {
+          "type": "null"
+         }
         ]
        },
        "latestRunId": {
         "anyOf": [
          {
           "type": "string"
+         },
+         {
+          "type": "null"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "lastErrorClass": {
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "usage_limit",
+           "provider_error",
+           "transport_error",
+           "permission_error",
+           "validation_error",
+           "unknown"
+          ]
+         },
+         {
+          "type": "null"
+         },
+         {
+          "type": "null"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "usageLimitResetAt": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11523,29 +11594,60 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
        "providerInstanceId": {
-        "type": "string"
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "model": {
-        "type": "string"
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "runtimeMode": {
-        "type": "string",
-        "enum": [
-         "approval-required",
-         "auto-accept-edits",
-         "auto",
-         "full-access"
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "approval-required",
+           "auto-accept-edits",
+           "auto",
+           "full-access"
+          ]
+         },
+         {
+          "type": "null"
+         }
         ]
        },
        "interactionMode": {
-        "type": "string",
-        "enum": [
-         "default",
-         "plan"
+        "anyOf": [
+         {
+          "type": "string",
+          "enum": [
+           "default",
+           "plan"
+          ]
+         },
+         {
+          "type": "null"
+         }
         ]
        },
        "linkedPullRequest": {
@@ -11575,6 +11677,9 @@
            "url"
           ],
           "additionalProperties": true
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11656,6 +11761,9 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
@@ -11668,6 +11776,9 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
@@ -11677,6 +11788,9 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11700,6 +11814,9 @@
            "startedAt"
           ],
           "additionalProperties": true
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11748,6 +11865,9 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
@@ -11755,6 +11875,9 @@
         "anyOf": [
          {
           "type": "string"
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11768,6 +11891,9 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
@@ -11775,6 +11901,9 @@
         "anyOf": [
          {
           "type": "string"
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11792,50 +11921,67 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
        "readOnly": {
         "anyOf": [
          {
-          "type": "boolean",
-          "enum": [
-           true
-          ]
+          "anyOf": [
+           {
+            "type": "boolean",
+            "enum": [
+             true
+            ]
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "description": "A subagent its provider runs. Read it, but t3_thread_send refuses it; to change its work, message its parent thread. Absent when the thread takes messages."
          },
          {
           "type": "null"
          }
-        ],
-        "description": "A subagent its provider runs. Read it, but t3_thread_send refuses it; to change its work, message its parent thread. Absent when the thread takes messages."
+        ]
        },
        "movedTo": {
         "anyOf": [
          {
-          "type": "object",
-          "properties": {
-           "environmentId": {
-            "type": "string"
+          "anyOf": [
+           {
+            "type": "object",
+            "properties": {
+             "environmentId": {
+              "type": "string"
+             },
+             "label": {
+              "type": "string"
+             },
+             "threadId": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "environmentId",
+             "label",
+             "threadId"
+            ],
+            "additionalProperties": true
            },
-           "label": {
-            "type": "string"
-           },
-           "threadId": {
-            "type": "string"
+           {
+            "type": "null"
            }
-          },
-          "required": [
-           "environmentId",
-           "label",
-           "threadId"
           ],
-          "additionalProperties": true
+          "description": "This thread moved to a linked environment and continues there as `threadId`. This is the old copy: its status and settled state are out of date."
          },
          {
           "type": "null"
          }
-        ],
-        "description": "This thread moved to a linked environment and continues there as `threadId`. This is the old copy: its status and settled state are out of date."
+        ]
        },
        "delegatedFrom": {
         "anyOf": [
@@ -11861,23 +12007,47 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
        "runCount": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 9007199254740991
+        "anyOf": [
+         {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "itemCount": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 9007199254740991
+        "anyOf": [
+         {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "pendingRequestCount": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 9007199254740991
+        "anyOf": [
+         {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "pendingQuestionRequestIds": {
         "anyOf": [
@@ -11889,14 +12059,31 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
        "archived": {
-        "type": "boolean"
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "settled": {
-        "type": "boolean"
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "settledAt": {
         "anyOf": [
@@ -11905,16 +12092,29 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
        "snoozed": {
-        "type": "boolean"
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "snoozedUntil": {
         "anyOf": [
          {
           "type": "string"
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -11925,6 +12125,9 @@
         "anyOf": [
          {
           "type": "boolean"
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -12063,6 +12266,9 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
@@ -12070,6 +12276,9 @@
         "anyOf": [
          {
           "type": "boolean"
+         },
+         {
+          "type": "null"
          },
          {
           "type": "null"
@@ -12148,45 +12357,36 @@
          },
          {
           "type": "null"
+         },
+         {
+          "type": "null"
          }
         ]
        },
        "createdAt": {
-        "type": "string"
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
        },
        "updatedAt": {
-        "type": "string"
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
        }
       },
       "required": [
        "threadId",
-       "projectId",
-       "title",
-       "createdBy",
-       "creationSource",
-       "status",
-       "latestRunId",
-       "activeRunId",
-       "providerInstanceId",
-       "model",
-       "runtimeMode",
-       "interactionMode",
-       "linkedPullRequest",
-       "titleRegeneration",
-       "branch",
-       "worktreePath",
-       "parentThreadId",
-       "relationshipToParent",
-       "runCount",
-       "itemCount",
-       "pendingRequestCount",
-       "archived",
-       "settled",
-       "settledAt",
-       "snoozed",
-       "snoozedUntil",
-       "createdAt",
-       "updatedAt"
+       "title"
       ],
       "additionalProperties": true
      },
@@ -12290,15 +12490,29 @@
          "maximum": 9007199254740991
         },
         "visibility": {
-         "type": "string",
-         "enum": [
-          "local",
-          "inherited",
-          "synthetic"
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "local",
+            "inherited",
+            "synthetic"
+           ]
+          },
+          {
+           "type": "null"
+          }
          ]
         },
         "sourceThreadId": {
-         "type": "string"
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "itemId": {
          "type": "string"
@@ -12330,6 +12544,9 @@
           },
           {
            "type": "null"
+          },
+          {
+           "type": "null"
           }
          ]
         },
@@ -12342,6 +12559,9 @@
             "agent",
             "system"
            ]
+          },
+          {
+           "type": "null"
           },
           {
            "type": "null"
@@ -12359,6 +12579,9 @@
             "provider",
             "server"
            ]
+          },
+          {
+           "type": "null"
           },
           {
            "type": "null"
@@ -12395,22 +12618,32 @@
          ]
         },
         "status": {
-         "type": "string",
-         "enum": [
-          "idle",
-          "pending",
-          "running",
-          "waiting",
-          "completed",
-          "failed",
-          "cancelled",
-          "interrupted"
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "idle",
+            "pending",
+            "running",
+            "waiting",
+            "completed",
+            "failed",
+            "cancelled",
+            "interrupted"
+           ]
+          },
+          {
+           "type": "null"
+          }
          ]
         },
         "title": {
          "anyOf": [
           {
            "type": "string"
+          },
+          {
+           "type": "null"
           },
           {
            "type": "null"
@@ -12447,6 +12680,9 @@
           },
           {
            "type": "null"
+          },
+          {
+           "type": "null"
           }
          ]
         },
@@ -12471,7 +12707,14 @@
          ]
         },
         "textTruncated": {
-         "type": "boolean"
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
         },
         "nextTextOffset": {
          "anyOf": [
@@ -12494,18 +12737,9 @@
        },
        "required": [
         "position",
-        "visibility",
-        "sourceThreadId",
         "itemId",
         "runId",
-        "messageId",
-        "createdBy",
-        "creationSource",
         "type",
-        "status",
-        "title",
-        "text",
-        "textTruncated",
         "updatedAt"
        ],
        "additionalProperties": true
@@ -12692,7 +12926,7 @@
   {
    "name": "t3_thread_send",
    "title": "Send to a T3 thread",
-   "description": "Message a thread whose modes are within yours; if `readOnly`, message its parent. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.",
+   "description": "Message a thread whose modes are within yours; if `readOnly`, message its parent. `auto` (default) starts an idle thread, steers a running turn, or queues. `queue`: later work, after its turn. `steer`: read between tool calls. `restart`: interrupt, restart. A send to a finished child thread starts a new task; returns its `taskId`. In your reply, name it as its `link` verbatim.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -12791,6 +13025,16 @@
       "anyOf": [
        {
         "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next": {
+      "anyOf": [
+       {
+        "type": "string"
        },
        {
         "type": "null"
@@ -14567,6 +14811,16 @@
      },
      "wasLinked": {
       "type": "boolean"
+     },
+     "next": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [

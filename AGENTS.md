@@ -61,7 +61,11 @@ the subscription, agent turns cost nothing extra, so tests may run real turns.
 `test_agent_turn_and_follow_up` does: Haiku, about 8 s. The server also finds a
 signed-in `claude` outside its `PATH`. To rule out agent turns, start it with
 `"providerInstances": {"claudeAgent": {"driver": "claudeAgent", "enabled": false}}` in
-`<base-dir>/userdata/settings.json`; that test is then skipped.
+`<base-dir>/userdata/settings.json`; that test is then skipped. To run it without a
+model, let that id start a fake agent instead: `{"driver": "acpRegistry", "enabled": true,
+"config": {"source": "local", "agentId": "echo", "commandPath": "<script>"}}`, where the
+script speaks ACP v1 over stdio (`initialize`, `session/new` with a model whose id contains
+`haiku`, `session/prompt`) and answers with the word it is asked for.
 
 ## How the client fits T3 Code
 
@@ -141,6 +145,10 @@ a 404 means re-initialize. A request with an `Origin` header gets 403
   `{"_tag":"OrchestratorMcpFailure","code","message"}` → `T3ToolError`. Codes come
   from `OrchestratorMcpFailure` in `packages/contracts/src/orchestratorMcp.ts`.
 - A JSON-RPC `error` (unknown tool, bad arguments) → `T3McpError`.
+- `t3_thread_read` leaves fields out for a thread's own agent (a missing item `status`
+  means `completed`; later pages only identify the thread), so most of its model is
+  optional. Outside clients still get every field (`threadReadPageFor` in
+  `apps/server/src/mcp/OrchestratorMcpService.ts`).
 - `t3_thread_wait` is split into ≤45 s calls (matching upstream `MAX_WAIT_TIMEOUT_MS`). The server sends nothing during a
   wait, and T3 Connect drops idle requests after about 100 s (see "Peer links" in
   `docs/internals/remote.md`).
@@ -204,6 +212,11 @@ schemas and generate Pydantic models with
   `read_only` flags, against the snapshot. If it fails after regeneration, the
   generator is wrong.
 
+To see what changed upstream, diff the watched paths of `.repodeck.toml` in a clone
+(`git clone --filter=blob:none`, then `git diff <pin>..v<version> -- <paths>`): GitHub's
+compare API stops at 300 files, so "0 watched files changed" can be wrong. Pin the
+native contracts to the commit of the release you snapshot.
+
 To bump to a newer T3 Code: start an isolated server on the new version, run
 `fetch`, review the diff of `schemas/mcp_tools.json` and `models/tools.py`, then run
 the tests and the integration tests. The installed `t3` stays untouched if you run
@@ -234,6 +247,6 @@ tools are left out too.
 
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
-| T3 Code MCP tools (orchestrator MCP) | https://github.com/pingdotgg/t3code/blob/b601fc05787820e078977df3fa6e1fd23e87f52e/packages/contracts/src/orchestratorMcp.ts | T3 Code `0.1.18-nightly.20261225.6774` (tag `v0.1.18-nightly.20261225.6774` = commit `b601fc05787820e078977df3fa6e1fd23e87f52e`; `serverInfo` in `schemas/mcp_tools.json`) | `src/pyt3client/models/tools.py` (generated), `schemas/mcp_tools.json`, `scripts/generate_models.py` | https://github.com/pingdotgg/t3code/releases; re-snapshot with `scripts/generate_models.py fetch` |
-| T3 Code native WebSocket RPC | https://github.com/pingdotgg/t3code/blob/b601fc05787820e078977df3fa6e1fd23e87f52e/packages/contracts/src/environment.ts | `ORCHESTRATION_PROTOCOL_VERSION` 2 (`ORCHESTRATION_PROTOCOL` in `src/pyt3client/native/client.py`) | `src/pyt3client/native/` | upstream `packages/contracts/src/environment.ts`, `rpc.ts` (`threadHandoff.*`, `peerLinks.*`), `orchestrationV2.ts`, `peerLink.ts` |
+| T3 Code MCP tools (orchestrator MCP) | https://github.com/pingdotgg/t3code/blob/e642c1fa8fc2a4ee34376427185afc6b5859538d/packages/contracts/src/orchestratorMcp.ts | T3 Code `0.1.19-nightly.20261227.6859` (tag `v0.1.19-nightly.20261227.6859` = commit `e642c1fa8fc2a4ee34376427185afc6b5859538d`; `serverInfo` in `schemas/mcp_tools.json`) | `src/pyt3client/models/tools.py` (generated), `schemas/mcp_tools.json`, `scripts/generate_models.py` | https://github.com/pingdotgg/t3code/releases; re-snapshot with `scripts/generate_models.py fetch` |
+| T3 Code native WebSocket RPC | https://github.com/pingdotgg/t3code/blob/e642c1fa8fc2a4ee34376427185afc6b5859538d/packages/contracts/src/environment.ts | `ORCHESTRATION_PROTOCOL_VERSION` 2 (`ORCHESTRATION_PROTOCOL` in `src/pyt3client/native/client.py`) | `src/pyt3client/native/` | upstream `packages/contracts/src/environment.ts`, `rpc.ts` (`threadHandoff.*`, `peerLinks.*`), `orchestrationV2.ts`, `peerLink.ts` |
 | Model Context Protocol (Streamable HTTP) | https://modelcontextprotocol.io/specification/2025-06-18 | 2025-06-18 (`PROTOCOL_VERSION` in `src/pyt3client/mcp.py`, same as upstream `apps/server/src/peer/PeerMcpClient.ts`) | `src/pyt3client/mcp.py` | upstream `PeerMcpClient.ts` |
