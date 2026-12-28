@@ -14,7 +14,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 authors = ["Philipp Temminghoff <philipptemminghoff@googlemail.com>"]
-repository = "https://github.com/phil65/pyt3client"
+repository = "https://github.com/phil65/t3client-rs"
 
 [workspace.dependencies]
 base64 = "0.23"

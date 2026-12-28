@@ -4,9 +4,10 @@ Thin, typed Rust client for [T3 Code](https://github.com/pingdotgg/t3code) envir
 bindings and a CLI. It talks to an environment's MCP endpoint (`/mcp`), the interface T3 Code offers
 outside agents and scripts, and to the native WebSocket RPC of its own apps.
 
-Before 1.0 this was pure Python (tag `v0.12.0`). The crates are called `t3client*`, the Python package
-and its command `pyt3client` and `pyt3`. [t3client-blood](https://github.com/phil65/t3client-blood)
-is a port to Blood that follows this repository.
+Before 1.0 this was pure Python (tag `v0.12.0`) in `phil65/pyt3client`, as this repository was
+called. The crates are called `t3client*`, the Python package and its command `pyt3client` and
+`pyt3`. [t3client-blood](https://github.com/phil65/t3client-blood) is a port to Blood that follows
+this repository.
 
 This file maps the parts of upstream that matter here, so you don't have to rediscover them.
 Upstream paths below (`apps/…`, `packages/…`, `docs/…`) are relative to the t3code repository. To

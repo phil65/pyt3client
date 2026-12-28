@@ -28,10 +28,10 @@ classifiers = [
 pyt3 = "pyt3client.__main__:main"
 
 [project.urls]
-Documentation = "https://phil65.github.io/pyt3client/"
-Homepage = "https://github.com/phil65/pyt3client"
-Repository = "https://github.com/phil65/pyt3client"
-Issues = "https://github.com/phil65/pyt3client/issues"
+Documentation = "https://phil65.github.io/t3client-rs/"
+Homepage = "https://github.com/phil65/t3client-rs"
+Repository = "https://github.com/phil65/t3client-rs"
+Issues = "https://github.com/phil65/t3client-rs/issues"
 "Spec: MCP" = "https://modelcontextprotocol.io/specification/2025-06-18"
 "Spec: T3 Code" = "https://github.com/pingdotgg/t3code"
 

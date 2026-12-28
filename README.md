@@ -98,7 +98,7 @@ T3 Code's own `t3` CLI only works on the machine running the server. `pyt3` sign
 drives any environment it can reach, such as a homelab box over Tailscale or a VPS over T3 Connect.
 
 ```bash
-uv tool install pyt3client          # or, without Python: cargo install --git https://github.com/phil65/pyt3client t3client-cli
+uv tool install pyt3client          # or, without Python: cargo install --git https://github.com/phil65/t3client-rs t3client-cli
 
 # Auth & environments
 pyt3 login https://box.tailnet.ts.net:3773 PAIRING-CODE --name box
@@ -174,7 +174,7 @@ turns read-only. The thread has to be idle.
 ## Rust
 
 The crate `t3client` is not on crates.io:
-`t3client = { git = "https://github.com/phil65/pyt3client" }`.
+`t3client = { git = "https://github.com/phil65/t3client-rs" }`.
 
 ```rust,no_run
 use t3client::models::tools::{
@@ -270,7 +270,7 @@ cargo test --workspace
 cd crates/t3client-py && uv sync && uv run pytest
 ```
 
-See [AGENTS.md](https://github.com/phil65/pyt3client/blob/main/AGENTS.md) for the upstream map: where
+See [AGENTS.md](https://github.com/phil65/t3client-rs/blob/main/AGENTS.md) for the upstream map: where
 each protocol detail lives in the t3code repository, how the types are generated, and how to test
 against an isolated server.
 

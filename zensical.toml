@@ -3,11 +3,11 @@
 [project]
 site_name = "pyt3client"
 site_description = "Typed async client for T3 Code environments (Rust core, Python, CLI)"
-site_url = "https://phil65.github.io/pyt3client/"
+site_url = "https://phil65.github.io/t3client-rs/"
 site_author = "Philipp Temminghoff"
 copyright = "Copyright &copy; Philipp Temminghoff"
-repo_url = "https://github.com/phil65/pyt3client"
-repo_name = "phil65/pyt3client"
+repo_url = "https://github.com/phil65/t3client-rs"
+repo_name = "phil65/t3client-rs"
 edit_uri = "edit/main/docs/"
 nav = [{ "Overview" = "index.md" }]
 
