@@ -82,15 +82,9 @@ enum Command {
     /// Inspect, start, signal, resume, cancel, and stop durable workflow runs.
     #[command(subcommand)]
     Workflow(automation::WorkflowCommand),
-    /// List, read, create, update, review, merge, and watch pull requests.
+    /// Tell a thread about a pull request's checks and merge.
     #[command(subcommand)]
     Pr(forge::PrCommand),
-    /// Read failing CI check logs or re-run checks on a pull request.
-    #[command(subcommand)]
-    Ci(forge::CiCommand),
-    /// List, read, create, comment on, and update tracker issues.
-    #[command(subcommand)]
-    Issue(forge::IssueCommand),
 }
 
 impl Command {
@@ -110,8 +104,6 @@ impl Command {
             Self::Schedule(command) => command.run(context).await,
             Self::Workflow(command) => command.run(context).await,
             Self::Pr(command) => command.run(context).await,
-            Self::Ci(command) => command.run(context).await,
-            Self::Issue(command) => command.run(context).await,
         }
     }
 }

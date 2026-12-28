@@ -232,7 +232,10 @@ header gets 403 (`apps/server/src/mcp/McpHttpServer.ts`). The optional `t3-mode-
 - Tools that act *as the calling thread* (`delegate_task`, `task_status`, `create_threads`,
   `request_secret`, …) aren't offered to outside clients. Calling them returns
   `thread_credential_required`. Use `t3_thread_launch` and `t3_thread_wait` instead.
-- `pull_request_list` and `t3_worktree_list` without a thread are refused as well.
+- The pull request and CI tools (`pull_request_*`, `ci_logs`, `ci_rerun`) act for the calling thread and
+  take no `threadId`, so outside clients can't use them; the issue tools need the `issues` capability,
+  which a pairing never grants. All are in `tools/list` nevertheless. `pyt3` has no commands for them.
+  `watch_pull_request`, `unwatch_pull_request` and `t3_worktree_list` work with a `threadId`.
 - A thread a client starts or steers can never run above the client's approved level, or above its
   `t3-mode-limit`.
 - Linking and moving are thread-only over `/mcp`: `t3_environment_link` answers

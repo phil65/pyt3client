@@ -317,9 +317,15 @@ async fn projects_are_managed() {
         .await
         .fails(1, "--url or --repo");
     assert_eq!(
-        home.run(&["project", "worktrees"]).await.ok(),
+        home.run(&["project", "worktrees", "--thread", "t1"])
+            .await
+            .ok(),
         "* main\t/srv/app\n"
     );
+    assert_eq!(last_call(&server).1, json!({"threadId": "t1"}));
+    home.run(&["project", "worktrees"])
+        .await
+        .fails(2, "--thread");
 }
 
 /// `project clone` waits longer than other calls by default, and `--timeout` bounds it.
@@ -661,98 +667,72 @@ async fn a_workflow_signal_is_addressed_by_run_or_channel() {
     assert_eq!(server.state().calls_of("t3_workflow").len(), 3);
 }
 
+/// Outside a T3 thread, the server takes only the tools that name a thread.
 #[tokio::test]
-async fn pull_requests_ci_and_issues() {
+async fn a_pull_request_is_watched_for_a_thread() {
+    let url = "https://github.com/o/r/pull/7";
     let server = environment(|fake| {
-        let pr = json!({
-            "host": "github.com",
-            "repository": "o/r",
-            "number": 7,
-            "url": "https://github.com/o/r/pull/7",
-            "title": "Fix bug",
-            "state": "open",
-            "isDraft": false,
-            "author": "alice",
-            "headBranch": "fix",
-            "baseBranch": "main",
-        });
-        let row = json!({"reviewDecision": "approved", "checksState": "passing", "updatedAt": NOW});
-        let list = json!({"pullRequests": [merged(pr.clone(), row)], "truncated": false, "nextCursor": null});
-        serve(fake, "pull_request_list", list);
-        let checks = json!({
-            "total": 1,
-            "passed": 1,
-            "failed": [],
-            "pending": 0,
-            "skipped": 0,
-            "failingNames": [],
-            "pendingNames": [],
-        });
-        let detail = json!({
-            "visibility": "public",
-            "headSha": "abc123",
-            "mergeability": "mergeable",
-            "behindBy": 0,
-            "autoMergeEnabled": false,
-            "checks": checks,
-            "unresolvedThreads": 0,
-        });
-        serve(fake, "pull_request_read", merged(pr, detail));
-        let log = json!({"name": "pytest", "url": null, "log": "FAILED x", "truncated": false, "detail": null});
-        let logs = json!({
-            "host": "github.com",
-            "repository": "o/r",
-            "number": 7,
-            "url": "https://github.com/o/r/pull/7",
-            "checks": [log],
-        });
-        serve(fake, "ci_logs", logs);
-        let issue = json!({
-            "projectId": "p1",
-            "tracker": "github",
-            "host": "github.com",
-            "scope": "o/r",
-            "key": "42",
-            "url": "https://github.com/o/r/issues/42",
-            "displayKey": "#42",
-            "title": "Crash on start",
-            "state": {"name": "open", "category": "open"},
-            "author": "bob",
-            "assignees": [],
-            "labels": [],
-            "updatedAt": NOW,
-            "commentCount": 0,
-        });
-        serve(fake, "list_issues", json!({"issues": [issue], "nextCursors": {}, "errors": []}));
+        let result = |watching: bool| {
+            json!({
+                "host": "github.com",
+                "repository": "o/r",
+                "number": 7,
+                "url": url,
+                "watching": watching,
+                "wasWatching": !watching,
+            })
+        };
+        serve(fake, "watch_pull_request", result(true));
+        serve(fake, "unwatch_pull_request", result(false));
     })
     .await;
     let home = Home::signed_in(&server.url);
-    let listed = home.run(&["pr", "list"]).await.ok();
-    assert_eq!(
-        listed,
-        "#7\t[open]\tFix bug\thttps://github.com/o/r/pull/7\n"
-    );
-    let shown = home
-        .run(&["pr", "show", "7", "--include", "checks"])
+    let watch = home.run(&["pr", "watch", "--url", url]).await;
+    watch.fails(2, "--thread");
+    assert!(is_uncalled(&server, "watch_pull_request"));
+    home.run(&["pr", "watch", "--url", url, "--thread", "t1"])
         .await
         .ok();
+    let expected = json!({"url": url, "threadId": "t1"});
     assert_eq!(
-        shown,
-        "#7 Fix bug  [open]\nfix -> main  sha=abc123\nhttps://github.com/o/r/pull/7\n"
+        last_call(&server),
+        call("watch_pull_request", expected.clone())
     );
+    home.run(&["pr", "unwatch", "--url", url, "--thread", "t1"])
+        .await
+        .ok();
+    assert_eq!(last_call(&server), call("unwatch_pull_request", expected));
+}
+
+#[tokio::test]
+async fn a_theme_is_inspected() {
+    let server = environment(|fake| {
+        fake.tool("t3_theme_read", |arguments| {
+            let mut read = json!({
+                "current": "default",
+                "sidebarRowLayout": {},
+                "builtIn": ["default", "nord"],
+                "published": [{"id": "mine", "name": "Mine", "hasCss": true, "hasBackground": false}],
+                "themesDir": "/themes",
+                "guide": "",
+            });
+            if arguments["themeId"] == "mine" {
+                read["theme"] = json!({"version": 1, "name": "Mine", "appearance": "dark", "accent": "#ff00aa"});
+            }
+            tool_result(read)
+        });
+    })
+    .await;
+    let home = Home::signed_in(&server.url);
     assert_eq!(
-        last_call(&server).1,
-        json!({"number": 7, "include": ["checks"]})
+        home.run(&["env", "theme"]).await.ok(),
+        "current:  default\nbuilt-in: default, nord\ncustom:   mine\n"
     );
-    assert_eq!(
-        home.run(&["ci", "logs", "--number", "7"]).await.ok(),
-        "=== pytest ===\nFAILED x\n"
-    );
-    let issues = home.run(&["issue", "list"]).await.ok();
-    assert_eq!(
-        issues,
-        "#42\t[open]\tCrash on start\thttps://github.com/o/r/issues/42\n"
-    );
+    let theme = home.run(&["env", "theme", "--inspect", "mine"]).await;
+    assert_eq!(theme.json()["accent"], "#ff00aa");
+    home.run(&["env", "theme", "--inspect", "gone"])
+        .await
+        .fails(1, "no theme \"gone\"");
 }
 
 #[tokio::test]

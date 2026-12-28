@@ -42,7 +42,7 @@ pub enum Command {
         /// Switch appearance mode.
         #[arg(long, value_parser = literal::<AppearanceMode>(AppearanceMode::VALUES))]
         appearance: Option<AppearanceMode>,
-        /// Inspect one theme's full definition (with --json).
+        /// Print one theme's full definition, as JSON.
         #[arg(long, conflicts_with_all = ["set", "appearance"])]
         inspect: Option<String>,
         #[command(flatten)]
@@ -115,10 +115,19 @@ impl Command {
             Self::Theme {
                 inspect, output, ..
             } => {
-                let params = ThemeReadInput { theme_id: inspect };
+                let params = ThemeReadInput {
+                    theme_id: inspect.clone(),
+                };
                 let read = t3.call(&THEME_READ, &params).await?;
                 if output.json {
                     say_json(&read);
+                    return Ok(EXIT_OK);
+                }
+                if let Some(id) = inspect {
+                    let Some(theme) = &read.theme else {
+                        return Err(Failure::new(format!("the server has no theme {id:?}")));
+                    };
+                    say_json(theme);
                     return Ok(EXIT_OK);
                 }
                 say!("current:  {}", read.current);

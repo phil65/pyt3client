@@ -458,7 +458,7 @@ async fn search_excludes_the_list_filters() {
 async fn choices_are_checked_before_anything_is_sent() {
     let home = Home::new();
     for arguments in [
-        ["pr", "show", "--include", "bogus"].as_slice(),
+        ["env", "theme", "--appearance", "bogus"].as_slice(),
         &["threads", "--status", "bogus"],
     ] {
         home.run(arguments).await.fails(2, "possible values: ");

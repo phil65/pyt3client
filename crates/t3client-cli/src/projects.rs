@@ -108,7 +108,7 @@ pub enum Command {
     Worktrees {
         /// Thread id whose repository to list.
         #[arg(long)]
-        thread: Option<String>,
+        thread: String,
         /// Filter refs by substring.
         #[arg(long)]
         query: Option<String>,
@@ -269,7 +269,7 @@ impl Command {
                 output,
             } => {
                 let params = WorktreeListInput {
-                    thread_id: thread,
+                    thread_id: Some(thread),
                     query,
                     ref_kind: kind,
                     limit,

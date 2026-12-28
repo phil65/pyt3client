@@ -133,9 +133,7 @@ pyt3 env      # info (version & host pressure), prefs, theme
 pyt3 mcp      # list, set, remove (agent MCP servers)
 pyt3 schedule # list, create, run, delete
 pyt3 workflow # list, show, start, signal, questions, resume, cancel, stop
-pyt3 pr       # list, show, create, update, review, respond, merge, watch, unwatch
-pyt3 ci       # logs, rerun
-pyt3 issue    # list, show, create, comment, state
+pyt3 pr       # watch, unwatch (tell a thread about a pull request's checks and merge)
 pyt3 tools    # discover all server MCP tools & schemas
 pyt3 call <tool> '{"key": "value"}'            # invoke any MCP tool directly
 ```
@@ -244,8 +242,10 @@ async fn accept_everything(thread_id: &str) -> t3client::Result<()> {
 
 ## Coming from pyt3client 0.x
 
-1.0 replaces the Python code with bindings to a Rust core. The `pyt3` commands and the saved sign-ins
-stay as they were. What changed for Python code:
+1.0 replaces the Python code with bindings to a Rust core. The saved sign-ins stay valid, and the
+`pyt3` commands are the same but for `pyt3 ci`, `pyt3 issue` and most of `pyt3 pr`: T3 Code only takes
+those from agents inside a thread, so they never worked and are gone. `project worktrees`, `pr watch`
+and `pr unwatch` need `--thread`, as the server does. What changed for Python code:
 
 | 0.x | 1.0 |
 |---|---|
