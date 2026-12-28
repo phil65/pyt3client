@@ -11,9 +11,10 @@ pin_json = "schemas/mcp_tools.json#serverInfo.version"
 url = "https://github.com/pingdotgg/t3code/releases"
 code = [
   "schemas/mcp_tools.json",
-  "src/pyt3client/models/tools.py",
-  "scripts/generate_models.py",
-  "src/pyt3client/cli/",
+  "crates/t3client/src/models/tools.rs",
+  "crates/t3client-py/python/pyt3client/tools.py",
+  "crates/t3client-codegen/",
+  "crates/t3client-cli/",
 ]
 playbook = "AGENTS.md"
 
@@ -39,11 +40,12 @@ paths = [
 pin = "e642c1fa8fc2a4ee34376427185afc6b5859538d"
 url = "https://github.com/pingdotgg/t3code/tree/main/packages/contracts/src"
 code = [
-  "src/pyt3client/native/",
-  "src/pyt3client/auth.py",
-  "src/pyt3client/mcp.py",
-  "src/pyt3client/models/auth.py",
-  "src/pyt3client/models/environment.py",
+  "crates/t3client/src/native/",
+  "crates/t3client/src/auth.rs",
+  "crates/t3client/src/mcp.rs",
+  "crates/t3client/src/models/auth.rs",
+  "crates/t3client/src/models/environment.rs",
+  "crates/t3client-py/python/pyt3client/models.py",
 ]
 playbook = "AGENTS.md"
 
@@ -53,17 +55,24 @@ name = "Sync pyt3client with latest T3 Code release"
 kind = "sync"
 watch = "T3 Code MCP tools"
 playbook = "AGENTS.md"
-prompt = "Download the latest pingdotgg/t3code linux-x64 release into a scratch directory, start an isolated server with Labs settings enabled and a git repo with a GitHub remote, run `uv run --group codegen scripts/generate_models.py fetch` to re-snapshot schemas/mcp_tools.json and regenerate src/pyt3client/models/tools.py, inspect upstream diffs in packages/contracts/src and apps/server/src/{mcp,auth,peer} to sync native RPC/auth/CLI changes, update AGENTS.md and .repodeck.toml pins, and run ruff, ty, unit tests, and integration tests."
+prompt = "Download the latest pingdotgg/t3code linux-x64 release into a scratch directory, start an isolated server with Labs settings enabled and a git repo with a GitHub remote, run `cargo run -p t3client-codegen -- fetch` to re-snapshot schemas/mcp_tools.json and regenerate the Rust and Python tool types, inspect upstream diffs in packages/contracts/src and apps/server/src/{mcp,auth,peer} to sync native RPC/auth/CLI changes, update AGENTS.md and .repodeck.toml pins, and run the checks, unit tests, and integration tests."
 
 [[tasks]]
 id = "regen-models"
-name = "Regenerate MCP tool models from committed snapshot"
+name = "Regenerate MCP tool types from committed snapshot"
 kind = "sync"
 watch = "T3 Code MCP tools"
-cmd = "uv run --group codegen scripts/generate_models.py generate"
+cmd = "cargo run -p t3client-codegen -- generate"
 
 [[tasks]]
-id = "verify"
-name = "Run lint, typechecks, and unit tests"
+id = "check-rust"
+name = "Format, clippy & test workspace"
 kind = "verify"
-cmd = "uv run ruff check . && uv run ruff format --check . && uv run ty check && uv run pytest"
+cmd = "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+cadence = "7d"
+
+[[tasks]]
+id = "test-py"
+name = "Lint, type-check & test Python PyO3 bindings"
+kind = "verify"
+cmd = "cd crates/t3client-py && uv sync && uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest -q"

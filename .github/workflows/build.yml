@@ -1,162 +1,285 @@
 name: Build
 
-# Pushes to branches run the core matrix; tags (releases), pull requests, the weekly run
-# and manual runs the full one (see the test job's exclude)
+# Tags (releases) and manual runs also build and test the wheels; a tag publishes them. PyPI's
+# Trusted Publishing expects this file name.
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
-  schedule:
-    - cron: "0 4 * * 1"  # Mondays: the full matrix on the default branch
   workflow_dispatch:
 
 concurrency:  # A newer push to the same branch replaces the run in progress
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+permissions:
+  contents: read
+
 env:
-  FORCE_COLOR: 1
-  RUFF_OUTPUT_FORMAT: github
+  CARGO_TERM_COLOR: always
+  PACKAGE_DIR: crates/t3client-py
 
 jobs:
   lint:
-    # Once, not per test job: the results don't depend on the platform
+    name: Lint (rustfmt, clippy, ruff, ty)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          enable-cache: true
-          cache-dependency-glob: pyproject.toml
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
           python-version: "3.14"
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Rustfmt
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Ruff
+        working-directory: crates/t3client-py
+        run: |
+          uvx ruff format --check
+          uvx ruff check
+      - name: ty
+        working-directory: crates/t3client-py
+        run: |
+          uv sync --locked
+          uvx ty check --python .venv
 
-      - name: Install dependencies (uv sync)
-        run: uv sync --all-extras --no-group docs
-
-      # ruff / ty come from the `lint` group (unpinned: the newest versions).
-      - name: Check for code issues (ruff check)
-        run: uv run --no-group docs ruff check .
-
-      - name: Check code format (ruff format)
-        run: uv run --no-group docs ruff format --check .
-
-      - name: Static type checking (ty)
-        run: uv run --no-group docs ty check
-
-  test:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    # The newest entry is a CPython pre-release: test it early, but don't let it block the build.
-    # When a new CPython ships: bump this version, the matrix range end and `linux_only`
-    # (stable versions must pass).
-    # A free-threaded build (`t` suffix, no GIL) is allowed to fail too: C extensions may lag.
-    continue-on-error: ${{ matrix.python_version == '3.16' || endsWith(matrix.python_version, 't') }}
+  rust:
+    name: Rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        python_version: ["3.14", "3.15", "3.16", "3.14t"]
-        os: ["ubuntu-latest", "macos-latest", "windows-latest"]
-        exclude:
-          # The pre-release and the free-threaded build (PEP 703: races the GIL used to hide) on Linux
-          # only: without wheels the other platforms compile for minutes, then fail anyway.
-          - os: macos-latest
-            python_version: "3.16"
-          - os: windows-latest
-            python_version: "3.16"
-          - os: macos-latest
-            python_version: "3.14t"
-          - os: windows-latest
-            python_version: "3.14t"
-          # Branch pushes: Linux on every stable version, Windows on the oldest; macOS, the
-          # other Windows versions, the free-threaded build and the pre-release in the full matrix.
-          # "none" matches nothing: the full matrix excludes nothing more.
-          - os: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || 'macos-latest' }}
-          - os: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || 'windows-latest' }}
-            python_version: "3.15"
-          - python_version: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || '3.16' }}
-          - python_version: ${{ (startsWith(github.ref, 'refs/tags/') || github.event_name != 'push') && 'none' || '3.14t' }}
-        include:
-          # Coverage in one job only: it slows the tests down
-          - python_version: "3.14"
-            os: ubuntu-latest
-            coverage: true
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Python ${{ matrix.python_version }}
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      # The tests of t3client-py link against Python.
+      - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python_version }}
-          allow-prereleases: true
+          python-version: "3.14"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Also checks that the generated tool types are current.
+      - run: cargo test --workspace --locked
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: pyproject.toml
-          cache-suffix: py${{ matrix.python_version }}
-          python-version: ${{ matrix.python_version }}
-
-      - name: Install dependencies (uv sync)
-        # A free-threaded build may lack wheels for some extras: then it syncs without extras
-        run: uv sync --all-extras --no-group docs${{ endsWith(matrix.python_version, 't') && ' || uv sync --no-group docs' || '' }}
-
-      - name: Run tests
-        # In parallel (pytest-xdist); coverage in the coverage job only
-        run: uv run --no-group docs pytest -n auto ${{ matrix.coverage && '--cov-report=xml --cov=src/pyt3client/ --cov-report=term-missing' || '' }}
-
-      - name: Upload test results to Codecov
-        if: matrix.coverage
-        # The upload sometimes hangs; never let it fail or block the build.
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: codecov/codecov-action@v7
-        with:
-          fail_ci_if_error: false
-          verbose: true
-
-  release:
+  msrv:
+    name: MSRV (1.95)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: [lint, test]
-    if: startsWith(github.ref, 'refs/tags/')
-    permissions:
-      # this permission is mandatory for trusted publishing
-      id-token: write
-      contents: write
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+      # not `@1.95`: Dependabot takes that for the version of the action and raises it
+      - uses: dtolnay/rust-toolchain@master
         with:
-          fetch-depth: 0  # the whole history, so the notes cover everything since the last tag
+          toolchain: "1.95"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p t3client -p t3client-cli
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+  python:
+    name: Python (${{ matrix.os }}, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.14", "3.15"]
+        include:
+          - os: macos-latest
+            python: "3.14"
+          - os: windows-latest
+            python: "3.14"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and test
+        working-directory: crates/t3client-py
+        shell: bash
+        run: |
+          uv sync --locked --python ${{ matrix.python }}
+          uv run --no-sync pytest -v
+
+  wheels-linux:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native runners: aws-lc-sys (TLS) compiles C, which is fragile in cross images.
+          - target: x86_64
+            runner: ubuntu-24.04
+          - target: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: ${{ env.PACKAGE_DIR }}
+          target: ${{ matrix.target }}
+          manylinux: "2_28"
+          args: --release --locked --out dist -i python3.14
+          sccache: "true"
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: ${{ env.PACKAGE_DIR }}/dist
+
+  wheels-macos:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64
+            rust_target: x86_64-apple-darwin
+          - target: aarch64
+            rust_target: aarch64-apple-darwin
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
         with:
-          enable-cache: true
-          cache-dependency-glob: pyproject.toml
-          cache-suffix: py3.14
+          working-directory: ${{ env.PACKAGE_DIR }}
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist -i python3.14
+          sccache: "true"
 
-      - name: Build package
-        run: uv build
+      - name: Upload wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: ${{ env.PACKAGE_DIR }}/dist
 
+  wheels-windows:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: ${{ env.PACKAGE_DIR }}
+          target: x64
+          args: --release --locked --out dist -i python3.14
+          # No sccache on Windows: it passes the full rustc arg list and hits os error 206.
+          sccache: "false"
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-windows-x64
+          path: ${{ env.PACKAGE_DIR }}/dist
+
+  sdist:
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: ${{ env.PACKAGE_DIR }}
+          command: sdist
+          args: --out dist
+
+      - name: Upload sdist
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-sdist
+          path: ${{ env.PACKAGE_DIR }}/dist
+
+  test-wheels:
+    needs: [wheels-linux, wheels-macos, wheels-windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, linux-aarch64, macos-aarch64, windows-x64]
+        python: ["3.14", "3.15"]
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+          - platform: macos-aarch64
+            os: macos-latest
+          - platform: windows-x64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels-${{ matrix.platform }}
+          path: wheelhouse
+
+      - name: Install wheel and run tests
+        shell: bash
+        run: |
+          python -m venv .wheel-venv
+          if [ -x .wheel-venv/bin/python ]; then PY=.wheel-venv/bin/python; else PY=.wheel-venv/Scripts/python.exe; fi
+          "$PY" -m pip install --quiet aiohttp pytest pytest-asyncio wheelhouse/*.whl
+          # Run from the tests dir so the installed wheel is imported, not the source tree.
+          cd "$PACKAGE_DIR/tests" && "../../../$PY" -m pytest -q -o asyncio_mode=auto -p no:cacheprovider
+
+  release:
+    needs: [lint, rust, msrv, python, sdist, test-wheels]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Trusted Publishing
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the notes cover everything since the last tag
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
       - name: Generate release notes
         # From the Conventional Commits since the previous tag (cliff.toml)
         run: uvx git-cliff --latest --strip header --output release-notes.md
-
-      - name: Publish package distributions to PyPI
+      - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
-
-      - name: Release package on GitHub
+      - name: Release on GitHub
         uses: ncipollo/release-action@v1
         with:
           bodyFile: release-notes.md

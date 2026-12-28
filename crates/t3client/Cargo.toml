@@ -1,0 +1,37 @@
+[package]
+name = "t3client"
+description = "Typed async client for T3 Code environments, over their MCP endpoint and native WebSocket RPC"
+readme = "../../README.md"
+keywords = ["t3code", "mcp", "agents", "orchestration"]
+categories = ["api-bindings", "asynchronous", "development-tools"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+percent-encoding.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+t3client-testing.workspace = true
