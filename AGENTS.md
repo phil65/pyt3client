@@ -286,7 +286,7 @@ of the release you snapshot.
 
 To bump to a newer T3 Code: start an isolated server on the new version, run `fetch`, review the diff
 of `schemas/mcp_tools.json` and `models/tools.rs`, then run the tests and the integration tests, and
-update the pins below and in `.repodeck.toml`.
+update the commit in `.repodeck.toml`.
 
 **Switch the betas on before `fetch`**: tools behind Labs settings are only advertised while they are
 on (`McpSchema.EnabledWhen` in `apps/server/src/mcp/McpInvocationContext.ts`). Before the first start,
@@ -314,6 +314,6 @@ them. Nothing publishes the crates.
 
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
-| T3 Code MCP tools (orchestrator MCP) | https://github.com/pingdotgg/t3code/blob/e642c1fa8fc2a4ee34376427185afc6b5859538d/packages/contracts/src/orchestratorMcp.ts | T3 Code `0.1.19-nightly.20261227.6859` (tag `v0.1.19-nightly.20261227.6859` = commit `e642c1fa8fc2a4ee34376427185afc6b5859538d`; `serverInfo` in `schemas/mcp_tools.json`) | `crates/t3client/src/models/tools.rs` and `crates/t3client-py/python/pyt3client/tools.py` (generated), `schemas/mcp_tools.json`, `crates/t3client-codegen/` | https://github.com/pingdotgg/t3code/releases; re-snapshot with `cargo run -p t3client-codegen -- fetch` |
+| T3 Code MCP tools (orchestrator MCP) | https://github.com/pingdotgg/t3code/blob/e642c1fa8fc2a4ee34376427185afc6b5859538d/packages/contracts/src/orchestratorMcp.ts | `serverInfo.version` in `schemas/mcp_tools.json`; that release's commit in `.repodeck.toml` | `crates/t3client/src/models/tools.rs` and `crates/t3client-py/python/pyt3client/tools.py` (generated), `schemas/mcp_tools.json`, `crates/t3client-codegen/` | https://github.com/pingdotgg/t3code/releases; re-snapshot with `cargo run -p t3client-codegen -- fetch` |
 | T3 Code native WebSocket RPC | https://github.com/pingdotgg/t3code/blob/e642c1fa8fc2a4ee34376427185afc6b5859538d/packages/contracts/src/environment.ts | `ORCHESTRATION_PROTOCOL_VERSION` 2 (`ORCHESTRATION_PROTOCOL` in `crates/t3client/src/native/client.rs`) | `crates/t3client/src/native/`, `crates/t3client-py/python/pyt3client/models.py` | upstream `packages/contracts/src/environment.ts`, `rpc.ts` (`threadHandoff.*`, `peerLinks.*`), `orchestrationV2.ts`, `peerLink.ts` |
 | Model Context Protocol (Streamable HTTP) | https://modelcontextprotocol.io/specification/2025-06-18 | 2025-06-18 (`PROTOCOL_VERSION` in `crates/t3client/src/mcp.rs`, same as upstream `apps/server/src/peer/PeerMcpClient.ts`) | `crates/t3client/src/mcp.rs` | upstream `PeerMcpClient.ts` |
