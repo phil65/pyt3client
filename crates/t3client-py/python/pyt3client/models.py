@@ -6,7 +6,7 @@ an `X | None` one that is `NotRequired` can be missing or null: read those with 
 
 from typing import Any, Literal, NotRequired, TypedDict
 
-from pyt3client.tools import InteractionMode, RuntimeMode, ThreadWaitOutput
+from pyt3client.tools import InteractionMode, ModelSelection, RuntimeMode, ThreadWaitOutput
 
 
 type JsonObject = dict[str, Any]
@@ -203,7 +203,7 @@ class ProjectShell(TypedDict):
     id: str
     title: str
     workspaceRoot: str
-    defaultModelSelection: NotRequired[JsonObject | None]
+    defaultModelSelection: NotRequired[ModelSelection | None]
     pinnedAt: NotRequired[str | None]
     archivedAt: NotRequired[str | None]
     createdAt: NotRequired[str | None]
@@ -313,7 +313,7 @@ class ThreadShell(TypedDict):
     title: str
     status: str
     providerInstanceId: NotRequired[str | None]
-    modelSelection: NotRequired[JsonObject | None]
+    modelSelection: NotRequired[ModelSelection | None]
     runtimeMode: NotRequired[str | None]
     interactionMode: NotRequired[str | None]
     branch: NotRequired[str | None]

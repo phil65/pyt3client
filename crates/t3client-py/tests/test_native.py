@@ -163,6 +163,8 @@ async def test_commands(environment: Environment) -> None:
         assert await t3.set_thread_group("t1", group, expected_group=None) == 21
         with pytest.raises(ValueError, match="maybe"):
             await t3.respond_to_request("t1", "r1", decision="maybe")  # ty: ignore[invalid-argument-type]
+        newer = {**model, "later": 1}  # A field that this version does not know
+        assert await t3.send_message("t1", "Hi", model_selection=newer) == 21  # ty: ignore[invalid-argument-type]
         with pytest.raises(ValueError, match="instanceId"):
             await t3.send_message("t1", "Hi", model_selection={"model": "m"})  # ty: ignore[invalid-argument-type, missing-typed-dict-key]
     sent = [command for _, command in environment.rpc_requests]
@@ -176,8 +178,10 @@ async def test_commands(environment: Environment) -> None:
         "thread.group.set",
         "thread.group.set",
         "thread.group.set",
+        "message.dispatch",
     ]
     assert sent[0]["modelSelection"] == model
+    assert sent[-1]["modelSelection"] == newer
     assert sent[3]["group"] == group
     assert (sent[4]["decision"], sent[5]["answers"]) == ("acceptForSession", {"color": ["red"]})
     assert "expectedGroup" not in sent[6]

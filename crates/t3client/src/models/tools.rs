@@ -1622,6 +1622,9 @@ pub struct ReadPullRequestGuideInput {
 pub struct ProviderOptionSelection {
     pub id: String,
     pub value: StringOrBool,
+    /// Fields this version does not know (newer servers).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl ProviderOptionSelection {
@@ -1631,6 +1634,7 @@ impl ProviderOptionSelection {
         Self {
             id: id.into(),
             value,
+            extra: Map::new(),
         }
     }
 }
@@ -1645,6 +1649,9 @@ pub struct ModelSelection {
     /// Model options, as listed by `orchestrator_capabilities`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<ProviderOptionSelection>>,
+    /// Fields this version does not know (newer servers).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl ModelSelection {
@@ -1655,6 +1662,7 @@ impl ModelSelection {
             instance_id: instance_id.into(),
             model: model.into(),
             options: None,
+            extra: Map::new(),
         }
     }
 }

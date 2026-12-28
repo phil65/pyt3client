@@ -229,7 +229,7 @@ fn structure(out: &mut String, model: &Model, decl: &Decl, fields: &[Field], tag
         )
         .unwrap();
     }
-    if decl.direction == Direction::Output {
+    if decl.direction != Direction::Input {
         out.push_str("    /// Fields this version does not know (newer servers).\n");
         out.push_str("    #[serde(flatten)]\n    pub extra: Map<String, Value>,\n");
     }
@@ -281,6 +281,9 @@ fn constructor(
         } else {
             writeln!(out, "            {name},").unwrap();
         }
+    }
+    if decl.direction != Direction::Input {
+        out.push_str("            extra: Map::new(),\n");
     }
     out.push_str("        }\n    }\n}\n");
 }
