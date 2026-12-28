@@ -1,0 +1,32 @@
+[package]
+name = "t3client-cli"
+description = "pyt3: drive T3 Code environments (local or remote) from a shell"
+readme = "../../README.md"
+keywords = ["t3code", "mcp", "agents", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pyt3"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+t3client.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+t3client-testing.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }

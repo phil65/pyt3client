@@ -1,0 +1,51 @@
+[workspace]
+members = [
+    "crates/t3client",
+    "crates/t3client-cli",
+    "crates/t3client-codegen",
+    "crates/t3client-py",
+    "crates/t3client-testing",
+]
+resolver = "3"
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+authors = ["Philipp Temminghoff <philipptemminghoff@googlemail.com>"]
+repository = "https://github.com/phil65/pyt3client"
+
+[workspace.dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+form_urlencoded = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
+# No `http2`: the WebSocket upgrade of the native RPC needs HTTP/1.1.
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls", "system-proxy"] }
+secrecy = { version = "0.10", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_path_to_error = "0.1"
+sha2 = "0.11"
+t3client = { path = "crates/t3client" }
+t3client-cli = { path = "crates/t3client-cli" }
+t3client-testing = { path = "crates/t3client-testing" }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.dev]
+# Smaller target directory; backtraces keep file and line.
+debug = "line-tables-only"
